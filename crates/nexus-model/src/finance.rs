@@ -75,6 +75,8 @@ pub struct CommodityFlow {
 #[derive(Debug, Default, Clone)]
 pub struct FinancialScope {
     pub commodities: std::collections::BTreeMap<String, CommodityFlow>,
+    // Session-only purchase evidence. Never count a price observation as another expense.
+    pub(crate) limpet_receipt: Option<(Timestamp, u64, Option<u64>)>,
     pub carrier_movements: Vec<CarrierMovement>,
     pub session_bounties: Claims,
     pub session_bonds: Claims,
@@ -94,6 +96,7 @@ impl FinancialScope {
         self.conflict_awards.clear();
         self.carrier_movements.clear();
         self.commodities.clear();
+        self.limpet_receipt = None;
         self.ledger_start = ledger;
         self.deed_start = deeds;
     }
@@ -262,6 +265,13 @@ impl GameState {
                     && self.session.end.is_none_or(|end| e.ts <= end)
             })
     }
+    pub fn limpet_unit_cost(&self) -> Option<(Timestamp, u64)> {
+        let (at, ship, price) = self.financial.limpet_receipt?;
+        (self.aboard() == Some(ship) && !self.awaiting_loadout && self.session.end.is_none()
+            && !self.session.start.is_zero() && at >= self.session.start.max(self.fleet.measurements.since)
+            && at <= self.last_event).then_some((at, price?))
+    }
+
     pub fn cash_flow(&self) -> CashFlow {
         let mut f = CashFlow::default();
         if self.session.start.is_zero() {

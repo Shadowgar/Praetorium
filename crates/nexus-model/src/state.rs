@@ -1096,7 +1096,19 @@ impl GameState {
             Event::BuyAmmo(c) | Event::RestockVehicle(c) => {
                 self.money(ts, LedgerCategory::Ammo, -c.cost.unwrap_or(0), "Ammo/restock");
             }
-            Event::BuyDrones(c) => self.money(ts, LedgerCategory::Ammo, -c.total_cost.unwrap_or(0), "Limpets"),
+            Event::BuyDrones(c) => {
+                if let Some(ship) = self.aboard()
+                    && ts >= self.session.start && !ts.is_zero()
+                    && self.financial.limpet_receipt.is_none_or(|(last, _, _)| ts >= last)
+                {
+                    let price = match (c.count, c.total_cost) {
+                        (Some(n), Some(cost)) if n > 0 && cost > 0 && cost % n == 0 => Some((cost / n) as u64),
+                        _ => None,
+                    };
+                    self.financial.limpet_receipt = Some((ts, ship, price));
+                }
+                self.money(ts, LedgerCategory::Ammo, -c.total_cost.unwrap_or(0), "Limpets");
+            }
             Event::SellDrones(c) => self.money(ts, LedgerCategory::Ammo, c.total_sale.unwrap_or(0), "Limpets sold"),
             Event::PayFines(c) | Event::PayBounties(c) | Event::PayLegacyFines(c) => {
                 let mut paid = c.amount.unwrap_or_default().max(0);
@@ -2937,6 +2949,20 @@ mod dashboard_fuel_tests {
         assert_eq!(g.cash_flow().opening,Some(1000));
         assert_eq!(g.cash_flow().unexplained,Some(0));
         assert_eq!(g.session_ledger().count(),0);
+    }
+
+    #[test]
+    fn limpet_price_needs_a_current_ship_and_intact_receipt() {
+        let mut m = Model::default();
+        journal(&mut m, 10, "LoadGame", r#"{"Commander":"A","FID":"F1","Ship":"sidewinder","ShipID":7}"#);
+        journal(&mut m, 11, "Loadout", r#"{"Ship":"sidewinder","ShipID":7,"Modules":[]}"#);
+        journal(&mut m, 12, "BuyDrones", r#"{"TotalCost":300,"Count":3}"#);
+        assert_eq!(m.active().unwrap().limpet_unit_cost(), Some((Timestamp(12),100)));
+        m.active_mut().unwrap().fleet.current_ship_id = Some(9);
+        assert_eq!(m.active().unwrap().limpet_unit_cost(), None);
+        m.active_mut().unwrap().fleet.current_ship_id = Some(7);
+        journal(&mut m, 13, "BuyDrones", r#"{"TotalCost":450}"#);
+        assert_eq!(m.active().unwrap().limpet_unit_cost(), None);
     }
 
     #[test]

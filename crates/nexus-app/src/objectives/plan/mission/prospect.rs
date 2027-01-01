@@ -82,6 +82,7 @@ struct Projection {
 #[derive(Clone, Copy)]
 enum Costs {
     Trip(u64),
+    Limpets(u64, u64, nexus_journal::Timestamp),
     Hull(u64, usize),
     Maintenance(u64, usize),
 }
@@ -113,6 +114,7 @@ fn project(
     }
     let operations = match costs {
         Costs::Trip(n) | Costs::Hull(n, _) => [i128::from(n); 2],
+        Costs::Limpets(count, price, _) => [i128::from(count.checked_mul(price).ok_or("limpet cost overflow")?); 2],
         Costs::Maintenance(rate, _) => {
             [fast, slow].map(|m| (i128::from(rate) * i128::from(m) + 59) / 60)
         }
@@ -383,6 +385,12 @@ impl Mission {
                         .ok_or("missing payout or fuel evidence, record jumps and refuelling")?;
                     let cost = if let Some(n) = reserve {
                         Costs::Trip(n)
+                    } else if d == D::Mining
+                        && let Some((at, unit)) = game.limpet_unit_cost()
+                        && let Some(count) = self.trades.iter().find(|(r, _)| r.key() == o.id)
+                            .and_then(|(r, _)| r.limpets).filter(|n| *n > 0)
+                    {
+                        Costs::Limpets(count, unit, at)
                     } else if d != D::Mining
                         && let Some((_, rate, n)) =
                             history.iter().find(|(activity, _, _)| *activity == d)
@@ -406,6 +414,9 @@ impl Mission {
                     let p = project(cycle, prep, b, cost, purchase, funds, intent)?;
                     let basis = match cost {
                         Costs::Trip(_) => "commander allowance per trip".into(),
+                        Costs::Limpets(count, unit, at) => format!(
+                            "replacement allowance for {count} estimated limpets at {unit} Cr each from same-ship receipt {}, other expenses unknown", at.to_iso()
+                        ),
                         Costs::Hull(_, days) => format!(
                             "conservative allowance per trip using highest recorded daily {} spend on this hull over {days} observed spending days in 30 journal days, other expenses unknown",
                             if d == D::Mining { "limpet" } else { "repair" }
@@ -621,6 +632,10 @@ fn expenses_time_loss_and_opportunity_cost() {
         project([28, 54], [2, 6], fuel, cost, 200, funds, intent)
     };
     let row = run(&intent, Costs::Trip(100), 330).unwrap();
+    let supplied = run(&intent, Costs::Limpets(4, 25, nexus_journal::Timestamp(1)), 330).unwrap();
+    assert_eq!(supplied.net, row.net);
+    assert_eq!(supplied.operations, [100, 100]);
+    assert!(run(&intent, Costs::Limpets(4, 25, nexus_journal::Timestamp(1)), 329).is_err());
     assert_eq!(row.net, [-30, -10]);
     assert_eq!(row.hourly, [-60, -10]);
     assert!(run(&intent, Costs::Trip(100), 329).is_err());
