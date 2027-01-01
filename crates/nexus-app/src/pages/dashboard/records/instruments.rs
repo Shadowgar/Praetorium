@@ -495,6 +495,9 @@ impl Instrument {
                     use crate::objectives::opportunities::Activity as Kind;
                     item.workspace = Some(match o.activity {
                         Kind::Map | Kind::Survey => Page::Exploration,
+                        Kind::Redeem if matches!(o.target, Some(crate::objectives::opportunities::ReviewTarget::Outlet {
+                            vista: false, cartography: true, ..
+                        })) => Page::Exploration,
                         Kind::Sample | Kind::Redeem => Page::Exobiology,
                         Kind::Travel => Page::Navigation,
                         Kind::Trade => Page::Market,
@@ -1573,6 +1576,10 @@ impl Instrument {
             return match (page, target) {
                 (Page::Navigation, ReviewTarget::System(name)) if !name.trim().is_empty() =>
                     Some(Action::ReviewDestination(name.clone())),
+                (Page::Exploration | Page::Exobiology | Page::Fleet, ReviewTarget::Outlet { market, vista, cartography })
+                    if *market != 0 => Some(Action::Outlet(page, *market,
+                        format!("{} · {} · {} · {}", current.sub, current.evidence, current.value, current.state),
+                        *vista && *cartography)),
                 (Page::Market, ReviewTarget::Good(id, good)) if *id != 0 && !good.trim().is_empty() =>
                     Some(Action::MarketGood(*id, good.clone())),
                 (Page::Mining, ReviewTarget::Ring { address, system, ring, commodity })
@@ -1869,6 +1876,18 @@ mod targeted_review {
             Docked, Id::new("review"), String::new(), &[], Some(&gs), offers, &[], &[],
         );
         use crate::objectives::opportunities::ReviewTarget;
+        let mut outlet = offer(Kind::Redeem, "station");
+        outlet.target = Some(ReviewTarget::Outlet { market: 44, vista: false, cartography: true });
+        let carto = build(&[&outlet]);
+        assert!(matches!(carto.handoff(0, &carto), Some(Action::Outlet(Page::Exploration, 44, text, false)) if text.contains("station")));
+        outlet.target = Some(ReviewTarget::Outlet { market: 44, vista: true, cartography: true });
+        let dual = build(&[&outlet]);
+        assert!(carto.handoff(0, &dual).is_none());
+        assert!(matches!(dual.handoff(0, &dual), Some(Action::Outlet(Page::Exobiology, 44, _, true))));
+        outlet.activity = Kind::Service;
+        outlet.target = Some(ReviewTarget::Outlet { market: 22, vista: false, cartography: false });
+        let service = build(&[&outlet]);
+        assert!(matches!(service.handoff(0, &service), Some(Action::Outlet(Page::Fleet, 22, _, false))));
         let mut trade = offer(Kind::Trade, "same display");
         trade.target = Some(ReviewTarget::Good(32, "Gold".into()));
         let shown = build(&[&trade]);

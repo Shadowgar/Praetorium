@@ -1065,6 +1065,36 @@ impl NexusApp {
                 }
             }
         }
+        // Retain only the reviewed station snapshot, scoped to the current model and visit.
+        type OutletReview = (u8, u64, String, bool);
+        let outlet_key = egui::Id::new(("dashboard-outlet", model.source_generation(), model.active_generation(),
+            &gs.cmdr.fid, &gs.cmdr.name, gs.session.start));
+        if let Some((target, market, text, dual)) = ui.ctx().data(|d| d.get_temp::<OutletReview>(outlet_key)) {
+            let mut close = target != page as u8;
+            if !close {
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(format!("Dashboard snapshot · station #{market}"));
+                    if dual && ui.button(if page == Page::Exobiology { "Cartography holdings" } else { "Biology holdings" }).clicked() {
+                        self.page = if page == Page::Exobiology {
+                            self.explo.inspect_sales(None);
+                            Page::Exploration
+                        } else {
+                            self.exo.inspect_sales(None);
+                            Page::Exobiology
+                        };
+                        ui.ctx().data_mut(|d| d.insert_temp(outlet_key, (self.page as u8, market, text.clone(), dual)));
+                    }
+                    if ui.button("Station market").clicked() {
+                        self.market_ui.inspect_stop(market);
+                        self.page = Page::Market;
+                    }
+                    close = ui.button("Dismiss").clicked();
+                });
+                ui.label(&text);
+                ui.separator();
+            }
+            if close { ui.ctx().data_mut(|d| d.remove::<OutletReview>(outlet_key)); }
+        }
         let body = |ui: &mut Ui| match page {
             Page::Dashboard => {
                 let memory = self.objectives.memory(&model);
@@ -1162,6 +1192,15 @@ impl NexusApp {
                             match page {
                                 Page::Exploration => self.explo.inspect_sales(Some((at, amount))),
                                 Page::Exobiology => self.exo.inspect_sales(Some((at, amount))),
+                                _ => {}
+                            }
+                            self.page = page;
+                        }
+                        pages::dashboard::Action::Outlet(page, market, text, dual) => {
+                            ui.ctx().data_mut(|d| d.insert_temp(outlet_key, (page as u8, market, text, dual)));
+                            match page {
+                                Page::Exploration => self.explo.inspect_sales(None),
+                                Page::Exobiology => self.exo.inspect_sales(None),
                                 _ => {}
                             }
                             self.page = page;

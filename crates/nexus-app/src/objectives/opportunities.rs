@@ -28,6 +28,7 @@ pub(crate) enum ReviewTarget {
     Body(u64, u32),
     System(String),
     Good(u64, String),
+    Outlet { market: u64, vista: bool, cartography: bool },
     Ring { address: u64, system: String, ring: String, commodity: String },
 }
 
@@ -581,7 +582,7 @@ fn ranked_outlets(
                     docked,
                     refuel,
                     offer: Opportunity {
-                    target: None,
+                    target: Some(ReviewTarget::Outlet { market: st.market_id, vista, cartography: uc }),
                     activity: if count == 0 {
                         Activity::Service
                     } else {
