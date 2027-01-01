@@ -1,5 +1,6 @@
 use super::fieldwork as field;
 mod priorities;
+mod discovery;
 use crate::jobs::Slot;
 use crate::pages::navigation::PlannedRoute;
 use crate::theme::{display, pal, size};
@@ -92,6 +93,7 @@ pub struct ExplorationUi {
     pub system: Option<u64>,
     pub history: HistoryFilter,
     pub find: FindBodies,
+    discovery: discovery::Search,
     /// A body was just picked: in a narrow window its details (above the table) scroll into view.
     reveal: bool,
     query: String,
@@ -134,6 +136,7 @@ impl ExplorationUi {
         self.system = None;
         self.reveal = false;
         self.find = FindBodies::default();
+        self.discovery = Default::default();
         self.filter_system = None;
         self.priorities = Default::default();
     }
@@ -184,7 +187,10 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut ExplorationUi, high_value: i64
             });
         }
         Tab::Find => {
-            egui::ScrollArea::vertical().id_salt("find-bodies").auto_shrink([false, false]).show(ui, |ui| follow = find_bodies(ui, gs, &mut st.find, spansh, rt));
+            egui::ScrollArea::vertical().id_salt("find-bodies").auto_shrink([false, false]).show(ui, |ui| {
+                st.discovery.show(ui, gs);
+                follow = find_bodies(ui, gs, &mut st.find, spansh, rt);
+            });
         }
         Tab::Unsold => {
             field::survey_receipts(ui, gs);
