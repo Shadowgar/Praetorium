@@ -1412,7 +1412,7 @@ impl MiningLead {
         }
         if let Some(minutes) = intent.minutes {
             if method != crate::objectives::mission::commerce::Method::Laser {return None;}
-            let slow = self.overhead(ship.max_jump_range)?[1];
+            let slow = self.overhead(game, ship.max_jump_range)?[1];
             let ([_, hi], _) = game.mining.ring_minutes(ship.id, &self.source.system, &self.source.station, &self.symbol)?;
             limit = limit.min(u64::from(minutes).saturating_sub(slow + 15).checked_div(hi)?);
         }
@@ -1437,7 +1437,7 @@ impl MiningLead {
         if !self.buyer_matches(game,now,true,approved.tonnes) {return None}
         let ship = game.fleet.current()?;
         let limit = approved.tonnes;
-        let [fast, slow] = self.overhead(ship.max_jump_range)?;
+        let [fast, slow] = self.overhead(game, ship.max_jump_range)?;
         let work = minutes.saturating_sub(fast + 5);
         let safe = minutes.saturating_sub(slow + 15);
         let mut line = format!("Conditional mining · {} in {} to {} · {} at {} Cr/t observed {} min ago. After preparation, travel and sale, {safe}–{work} min for collection. Planned limit {limit} t. ",
@@ -1484,12 +1484,33 @@ impl MiningLead {
         Some(line)
     }
 
-    fn overhead(&self, jump:f64) -> Option<[u64;2]> {
+    fn buyer_leg(&self, game: &nexus_model::GameState) -> Option<[f64; 2]> {
         let a = self.ring_from_origin_ly;
         let b = self.buyer_from_origin_ly;
-        let travel = valuation::travel_minutes(a, jump)?;
-        let min = valuation::travel_minutes((a - b).abs(), jump)?[0] / 2;
-        let max = valuation::travel_minutes(a + b, jump)?[1] / 2;
+        if !a.is_finite() || !b.is_finite() || a < 0. || b < 0. { return None; }
+        if self.source.address != 0 && self.source.address == self.buyer.address {
+            return Some([0.; 2]);
+        }
+        let observed = |market: &crate::objectives::mission::commerce::Market| {
+            let visit = game.history.visited.get(&market.address)?;
+            let pos = visit.pos?;
+            (visit.name.eq_ignore_ascii_case(&market.system)
+                && nexus_uplink::geo::star_pos_matches_address(market.address, pos)).then_some(pos)
+        };
+        let low = (a - b).abs();
+        let high = a + b;
+        if let (Some(from), Some(to)) = (observed(&self.source), observed(&self.buyer)) {
+            let distance = nexus_model::location::distance(from, to);
+            if distance > 0. && (low..=high).contains(&distance) { return Some([distance; 2]); }
+        }
+        Some([low, high])
+    }
+
+    fn overhead(&self, game: &nexus_model::GameState, jump:f64) -> Option<[u64;2]> {
+        let [near, far] = self.buyer_leg(game)?;
+        let travel = valuation::travel_minutes(self.ring_from_origin_ly, jump)?;
+        let min = valuation::travel_minutes(near, jump)?[0] / 2;
+        let max = valuation::travel_minutes(far, jump)?[1] / 2;
         Some([travel[0] / 2 + min + 8, travel[1] / 2 + max + 24])
     }
 
@@ -1506,18 +1527,16 @@ impl MiningLead {
             &self.symbol,
         )?;
         let jump = ship.max_jump_range;
-        // Only radial distances are available. Bound the second leg by the
-        // difference and sum, without assuming the ring is on the buyer's line.
         let a = self.ring_from_origin_ly;
-        let b = self.buyer_from_origin_ly;
-        let [fast, slow] = self.overhead(jump)?;
+        let [near_ly, far_ly] = self.buyer_leg(game)?;
+        let [fast, slow] = self.overhead(game, jump)?;
         let outbound=valuation::travel_minutes(a,jump)?;
         let t = [lo.checked_mul(tonnes)?.checked_add(fast)?, hi.checked_mul(tonnes)?.checked_add(slow)?];
         let proceeds = self.gross.checked_mul(tonnes)?;
         let gross = proceeds.checked_mul(60)?;
         let fuel = valuation::Fuel::capture(game).and_then(|f| {
-            let near = f.trade(proceeds, t, [a, (a - b).abs()], jump)?;
-            let far = f.trade(proceeds, t, [a, a + b], jump)?;
+            let near = f.trade(proceeds, t, [a, near_ly], jump)?;
+            let far = f.trade(proceeds, t, [a, far_ly], jump)?;
             Some(valuation::Budget {
                 fuel: [near.fuel[0], far.fuel[1]],
                 net: [far.net[0], near.net[1]],
@@ -1530,7 +1549,7 @@ impl MiningLead {
             [gross / t[1], gross / t[0]],
             fuel,
             format!(
-                "{count} prior same-ship ring sessions · outbound {}–{} min, extraction {}–{} min at {lo}–{hi} min/t, buyer leg {}–{} min, approaches and sale 8–24 min. Verify hotspot, limpets and route. Future yield unverified.",
+                "{count} prior same-ship ring sessions · outbound {}–{} min, extraction {}–{} min at {lo}–{hi} min/t, buyer leg {near_ly:.1}–{far_ly:.1} ly in {}–{} min, approaches and sale 8–24 min. Verify hotspot, limpets and route. Future yield unverified.",
                 outbound[0]/2,outbound[1]/2,lo*tonnes,hi*tonnes,fast-outbound[0]/2-8,slow-outbound[1]/2-24
             ),
         ))
@@ -1592,6 +1611,14 @@ mod tests {
         buyer["docking_access"]=json!({"status":"open"});
         let lead=read(&buyer).unwrap();
         assert_eq!(lead.method(fit),Some(Method::Core));
+        assert_eq!(lead.buyer_leg(g), Some([3., 5.]));
+        let mut local = lead.clone();
+        local.buyer.address = local.source.address;
+        local.buyer.system = local.source.system.clone();
+        local.buyer_from_origin_ly = local.ring_from_origin_ly;
+        assert_eq!(local.buyer_leg(g), Some([0., 0.]));
+        assert_eq!(local.overhead(g, 20.), Some([10, 27]));
+        assert_eq!(lead.overhead(g, 20.), Some([12, 30]));
         let mut icy=lead.clone();
         icy.core=false;
         icy.symbol="tritium".into();
