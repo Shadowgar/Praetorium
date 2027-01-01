@@ -72,7 +72,7 @@ fn estimate(p: &Inputs) -> Result<Estimate, &'static str> {
     })
 }
 
-fn available(c: &Carrier) -> Option<i64> {
+pub(super) fn available(c: &Carrier) -> Option<i64> {
     let f = &c.finance;
     (!c.allocation_updated.is_zero()
         && c.balance_updated == c.allocation_updated

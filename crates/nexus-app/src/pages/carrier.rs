@@ -8,6 +8,7 @@ use nexus_model::GameState;
 use std::time::Duration;
 
 mod bulk;
+mod orders;
 mod jobs;
 mod ledger;
 
@@ -213,7 +214,9 @@ pub fn show(ui: &mut Ui, gs: &GameState, choice: &mut CarrierKind) -> (bool, Opt
         return (false, jobs::panel(ui, gs, now));
     };
     let changed = carrier_switch(ui, gs, choice, now);
+    let kind = if changed { *choice } else { kind };
     if live.len() > 1 {
+        orders::compare(ui, &live, now);
         ui.add_space(GAP);
     }
     let action = carrier_view(ui, gs, kind, gs.carrier_of(kind));
@@ -434,7 +437,7 @@ fn carrier_view(ui: &mut Ui, gs: &GameState, kind: CarrierKind, c: &Carrier) -> 
                 if c.trade_orders.is_empty() {
                     ui.label(RichText::new(if squadron { "No orders you set." } else { "No orders recorded." }).color(pal::dim()));
                 }
-                for o in c.trade_orders.values() {
+                for (symbol, o) in &c.trade_orders {
                     ui.separator();
                     ui.horizontal_wrapped(|ui| {
                         ui.label(&o.commodity);
@@ -445,6 +448,9 @@ fn carrier_view(ui: &mut Ui, gs: &GameState, kind: CarrierKind, c: &Carrier) -> 
                         }
                         let price = o.price.map(|p| format!("{} Cr", nexus_data::names::group_digits(p))).unwrap_or_else(|| "Price unknown".into());
                         ui.label(RichText::new(price).color(pal::gold()));
+                    });
+                    ui.push_id((&gs.cmdr.fid, &gs.cmdr.name, kind.label(), c.id, symbol, o.updated), |ui| {
+                        orders::announcement(ui, c, o, Timestamp::now());
                     });
                 }
                 if squadron {
