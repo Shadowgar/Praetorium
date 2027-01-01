@@ -11,6 +11,7 @@ use crate::jobs::Slot;
 use crate::market::{ImportJob, ImportSource, MarketService, SPANSH_STATIONS_URL};
 use crate::runplan::{self, Order, PlanInput, RunPlan};
 mod timing;
+mod chain;
 use crate::settings::PriceWatch;
 use crate::theme::{display, pal, size};
 use crate::widgets::{ListRow, Steps, Suggestion, TableSort, badge, bar, card, cmp_opt, cmp_text, duration, empty, short_credits};
@@ -557,6 +558,7 @@ pub struct MarketUi {
     /// What the shown answer was asked for, and when: it's asked again every minute (the import or the live feed may
     /// have added stations).
     here_at: Option<std::time::Instant>,
+    chain: chain::Options,
     timing: timing::Timing,
     plan_key: Option<String>,
     plan_watch: Vec<(u64, String)>,
@@ -635,6 +637,7 @@ impl MarketUi {
             here: Slot::default(),
             here_key: None,
             here_at: None,
+            chain: chain::Options::default(),
             timing: timing::Timing::default(),
             plan_key: None,
             plan_watch: Vec::new(),
@@ -1430,6 +1433,10 @@ fn market_body(ui: &mut Ui, gs: &GameState, svc: &mut MarketService, st: &mut Ma
             }
             if let (Some(Ok(routes)), Some(origin)) = (&st.routes.last, origin) {
                 st.timing.compare(ui, routes, origin, &mut st.prefs);
+                if let Some(q) = st.route_query.as_ref()
+                    && let Some(run) = chain::panel(ui, &mut st.chain, gs, routes, q) {
+                    st.follow = Some(run);
+                }
             }
             nav = results_routes(ui, &st.routes, st.routes_from.as_deref(), &mut st.prefs).or(nav);
         }
