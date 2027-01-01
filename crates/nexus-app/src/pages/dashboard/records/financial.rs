@@ -42,7 +42,7 @@ pub(super) fn reconciliation(ui: &mut Ui, l: LayoutSpec, gs: &GameState, f: &Cas
     let key = ui.make_persistent_id(("cash-reconciliation", &gs.cmdr.fid, gs.session.start.0));
     let mut tab = ui.data(|d| d.get_temp::<usize>(key)).unwrap_or_default();
     ui.horizontal_wrapped(|ui| {
-        for (i, label) in ["Overview", "Reconcile cash", "Transactions"]
+        for (i, label) in ["Overview", "Reconcile cash", "Transactions", "Cargo margin"]
             .iter()
             .enumerate()
         {
@@ -54,7 +54,39 @@ pub(super) fn reconciliation(ui: &mut Ui, l: LayoutSpec, gs: &GameState, f: &Cas
         return;
     }
     ui.add_space(8.);
-    if tab == 1 {
+    if tab == 3 {
+        l.group(ui, "Session cargo receipts", |ui| {
+            ui.label(format!("Realized margin {} · session fuel {}", margin(f), credits(f.fuel)));
+            ui.small("Margin uses recorded sale basis before expenses. Fuel covers all activities. Purchases may still be aboard or transferred. Transfers alone confirm no sale or cost.");
+            if gs.financial.commodities.is_empty() { ui.label("No purchase or sale receipts this session."); }
+            for (symbol, row) in &gs.financial.commodities {
+                ui.separator();
+                ui.strong(nexus_data::commodities::display_name(symbol));
+                if row.bought > 0 {
+                    ui.label(format!("Bought {} t for {}", row.bought, credits(row.spent)));
+                }
+                if row.sold > 0 {
+                    ui.label(format!("Sold {} t for {}", row.sold, credits(row.gross)));
+                }
+                if row.costed > 0 {
+                    ui.label(format!("{} t with basis {} · margin {}", row.costed, credits(row.basis), credits(row.margin)));
+                    if row.mined > 0 { ui.small(format!("Includes {} t with recorded mining provenance.", row.mined)); }
+                }
+                if row.sold > row.costed {
+                    ui.label(format!("Unknown cost · {} t · {} excluded from margin", row.sold-row.costed, credits(row.unpriced)));
+                }
+            }
+        });
+        if !gs.financial.carrier_movements.is_empty() {
+            l.group(ui, "Carrier transfers · no proceeds inferred", |ui| {
+                for m in gs.financial.carrier_movements.iter().rev() {
+                    let direction = if m.tonnes > 0 { "to" } else { "from" };
+                    ui.label(format!("{} · {} t {} {direction} carrier #{}", m.at.to_local_string("%H:%M:%S"),
+                        m.tonnes.unsigned_abs(), nexus_data::commodities::display_name(&m.symbol), m.market_id));
+                }
+            });
+        }
+    } else if tab == 1 {
         l.group(ui,"Balance reconciliation",|ui|{
             l.facts(ui,&[
                 ("Opening observation",amount(f.opening)),("Last confirmed",amount(f.confirmed)),

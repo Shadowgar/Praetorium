@@ -1247,6 +1247,13 @@ impl GameState {
 
             // ---------------------------------------------------------------- trade & cargo
             Event::MarketBuy(b) => {
+                let symbol = nexus_journal::companion::commodity_symbol(&b.kind);
+                if !symbol.is_empty() && b.count > 0 && b.total_cost >= 0
+                    && !self.session.start.is_zero() && ts >= self.session.start && self.session.end.is_none_or(|end| ts <= end) {
+                    let line = self.financial.commodities.entry(symbol).or_default();
+                    line.bought = line.bought.saturating_add(b.count);
+                    line.spent = line.spent.saturating_add(b.total_cost);
+                }
                 self.inventory.cargo.adjust_at(ts, &b.kind, b.kind_localised.as_deref(), b.count, None);
                 let name = b.kind_localised.clone().unwrap_or_else(|| b.kind.clone());
                 self.money(ts, LedgerCategory::Trade, -b.total_cost, format!("Bought {} {}", b.count, name));
@@ -1271,6 +1278,20 @@ impl GameState {
                 let name = s.kind_localised.clone().unwrap_or_else(|| s.kind.clone());
                 let basis = s.avg_price_paid.filter(|price| s.count > 0 && s.total_sale > 0 && (*price > 0 || mined))
                     .and_then(|price| price.checked_mul(s.count));
+                if !symbol.is_empty() && s.count > 0 && s.total_sale >= 0
+                    && !self.session.start.is_zero() && ts >= self.session.start && self.session.end.is_none_or(|end| ts <= end) {
+                    let line = self.financial.commodities.entry(symbol).or_default();
+                    line.sold = line.sold.saturating_add(s.count);
+                    line.gross = line.gross.saturating_add(s.total_sale);
+                    if let Some(cost) = basis {
+                        line.costed = line.costed.saturating_add(s.count);
+                        line.basis = line.basis.saturating_add(cost);
+                        line.margin = line.margin.saturating_add(s.total_sale.saturating_sub(cost));
+                        if mined { line.mined = line.mined.saturating_add(s.count); }
+                    } else {
+                        line.unpriced = line.unpriced.saturating_add(s.total_sale);
+                    }
+                }
                 let cat = match basis {
                     Some(cost) => {
                         let profit = s.total_sale.saturating_sub(cost);
@@ -2940,6 +2961,8 @@ mod dashboard_fuel_tests {
         for m in [&model,&rebuilt] {
             let g=m.active().unwrap();
             let f=g.cash_flow();
+            let row = &g.financial.commodities["gold"];
+            assert_eq!((row.bought, row.spent, row.sold, row.gross, row.basis, row.margin), (10,1000,4,600,400,200));
             assert_eq!(g.inventory.cargo.count("gold"),6);
             assert_eq!((f.opening,f.current(),f.unexplained),(Some(10000),Some(9550),Some(0)));
             assert_eq!((f.movement,f.margin,f.operating(),f.cost_sold),(-450,200,50,400));
@@ -2964,6 +2987,10 @@ mod dashboard_fuel_tests {
         let f=g.cash_flow();
         assert!(!g.missions.active.contains_key(&72));
         assert_eq!(g.inventory.cargo.total(),0);
+        let gold = &g.financial.commodities["gold"];
+        let silver = &g.financial.commodities["silver"];
+        assert_eq!((gold.costed, gold.basis, gold.margin), (10,1000,500));
+        assert_eq!((silver.sold, silver.costed, silver.unpriced), (2,0,300));
         assert_eq!((f.sales,f.unpriced_sales,f.margin,f.receipts),(1800,300,500,1200));
         assert_eq!((f.assets_bought,f.operating(),f.transfers),(1000,275,-300));
         assert_eq!((g.financial.bounties.awarded,g.financial.bounties.redeemed),(0,400));
@@ -2974,6 +3001,7 @@ mod dashboard_fuel_tests {
         journal(m,29,"LoadGame",r#"{"Commander":"B","FID":"F2","Credits":40}"#);
         assert_eq!(m.active().unwrap().cash_flow().movement,0);
         journal(m,30,"LoadGame",r#"{"Commander":"A","FID":"F1"}"#);
+        assert!(m.active().unwrap().financial.commodities.is_empty());
         assert_eq!(m.active().unwrap().cash_flow().opening,None);
         assert_eq!(m.active().unwrap().cash_flow().unexplained,None);
     }

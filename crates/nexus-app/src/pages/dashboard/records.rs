@@ -1566,6 +1566,9 @@ mod tests {
         screen.click("Transactions", &mut draw);
         screen.settle(&mut draw);
         screen.rect("No cash receipts");
+        screen.click("Cargo margin", &mut draw);
+        screen.settle(&mut draw);
+        screen.rect("SESSION CARGO RECEIPTS");
         screen.click("Overview", &mut draw);
         screen.settle(&mut draw);
         screen.key(Key::PageDown, &mut draw);

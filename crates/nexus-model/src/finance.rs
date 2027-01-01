@@ -57,8 +57,24 @@ pub struct CarrierMovement {
     pub tonnes: i64,
 }
 
+/// Session receipt totals per commodity. Sale basis comes from the sold lot,
+/// never from assuming that purchases and transfers belong to the same stock.
+#[derive(Debug, Default, Clone)]
+pub struct CommodityFlow {
+    pub bought: i64,
+    pub spent: i64,
+    pub sold: i64,
+    pub gross: i64,
+    pub costed: i64,
+    pub basis: i64,
+    pub margin: i64,
+    pub unpriced: i64,
+    pub mined: i64,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct FinancialScope {
+    pub commodities: std::collections::BTreeMap<String, CommodityFlow>,
     pub carrier_movements: Vec<CarrierMovement>,
     pub session_bounties: Claims,
     pub session_bonds: Claims,
@@ -77,6 +93,7 @@ impl FinancialScope {
         self.session_bonds = Claims::default();
         self.conflict_awards.clear();
         self.carrier_movements.clear();
+        self.commodities.clear();
         self.ledger_start = ledger;
         self.deed_start = deeds;
     }
