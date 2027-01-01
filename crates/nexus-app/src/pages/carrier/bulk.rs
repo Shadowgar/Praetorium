@@ -1,5 +1,6 @@
 //! What-if worksheet only. Carrier orders do not report fills.
 use super::{Carrier, CarrierKind, GameState, Ui};
+mod offload;
 use crate::widgets::credits;
 
 #[derive(Clone, Default)]
@@ -98,6 +99,7 @@ pub(super) fn panel(ui: &mut Ui, gs: &GameState, kind: CarrierKind, c: &Carrier)
         c.id,
         &c.callsign,
     ));
+    offload::panel(ui, gs, c, key);
     let mut plan = ui.data(|d| d.get_temp::<Inputs>(key)).unwrap_or_default();
     ui.push_id(key, |ui| ui.collapsing("Bulk trade · owner and hauler", |ui| {
         ui.small("Local scenario only. Enter external prices and expected quantities after checking supply, demand and access. Zero incentives or costs exclude those items.");
