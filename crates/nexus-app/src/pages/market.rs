@@ -1197,6 +1197,21 @@ fn current_station(gs: &GameState) -> Option<&nexus_model::location::StationInfo
     gs.location.station.as_ref().filter(|s| s.market_id != 0 && crate::station::station_time(gs, s).is_some())
 }
 
+fn free_route_space(gs: &GameState) -> Option<i64> {
+    let ship = &gs.fleet.measurements;
+    let hold = &gs.inventory.cargo;
+    if gs.awaiting_loadout || gs.aboard().is_none() || hold.updated.is_zero()
+        || hold.updated < gs.session.start.max(ship.since) {
+        return None;
+    }
+    let cap = i64::from(ship.cargo_capacity?);
+    (cap > 0).then(|| (cap - hold.total()).max(0))
+}
+
+fn route_report_current(at: i64, now: i64, hours: f64) -> bool {
+    at > 0 && at <= now && ((now - at) as f64) < hours * 3600.
+}
+
 impl MarketUi {
     fn match_routes(&mut self, query: Option<&TradeQuery>) {
         if self.route_query.as_ref() != query {
@@ -1328,11 +1343,7 @@ fn market_body(ui: &mut Ui, gs: &GameState, svc: &mut MarketService, st: &mut Ma
         Tab::Trip => nav = trip_tab(ui, gs, &db, st, known_markets).or(nav),
         Tab::Plan => nav = plan_tab(ui, gs, &db, st).or(nav),
         Tab::Routes => {
-            // The hold of the ship you fly, unless you set another (a trade ship you're not in).
-            let flown = gs.fleet.current();
-            let ship_cargo = flown.filter(|s| s.cargo_capacity > 0).map(|s| s.cargo_capacity as i64);
-            let ship_type = flown.map(|s| s.type_name.as_str()).filter(|n| !n.is_empty());
-            let ship_name = ship_type.map_or_else(|| "your ship".to_string(), |n| format!("your {n}"));
+            let ship_cargo = free_route_space(gs);
             // Docked, routes can start at this station: buy here, sell elsewhere.
             let docked = current_station(gs);
             if docked.is_some() {
@@ -1369,25 +1380,15 @@ fn market_body(ui: &mut Ui, gs: &GameState, svc: &mut MarketService, st: &mut Ma
                 bar.field("Include", "Routes include only carriers last reported open, except the market where you are already docked.", |ui| {
                     crate::widgets::chip_toggle(ui, &mut p.carriers, "Fleet carriers");
                 });
-                let cargo_tip = match (ship_cargo, flown) {
-                    (Some(c), _) => format!(
-                        "The cargo space each route fills. It follows the hold of {ship_name} ({c} t) until you set another: a trade ship you're not flying (set its landing pad too). Up to 5,000 t, more than any ship holds."
-                    ),
-                    (None, Some(_)) => format!(
-                        "The cargo space each route fills. {} has no cargo racks, so the routes fill 100 t until you set your trade ship's (and its landing pad). Up to 5,000 t, more than any ship holds.",
-                        ship_type.map_or_else(|| "Your ship".to_string(), |n| format!("Your {n}"))
-                    ),
-                    (None, None) => "The cargo space each route fills. Praetorium doesn't know your ship yet, so the routes fill 100 t until you set your trade ship's (and its landing pad). Up to 5,000 t, more than any ship holds.".to_string(),
-                };
-                bar.field("Cargo space", &cargo_tip, |ui| {
+                bar.field("Cargo space", "Uses confirmed free space. Set a different amount to model a trade ship and check its landing pad.", |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         let mut t = p.route_cargo.or(ship_cargo).unwrap_or(100).clamp(1, MAX_CARGO) as u32;
                         if crate::widgets::whole(ui, &mut t, 1..=MAX_CARGO as u32, Steps::Through(HOLDS), " t").changed() {
                             p.route_cargo = Some(i64::from(t));
                         }
-                        if let (Some(_), Some(c)) = (p.route_cargo, ship_cargo)
-                            && crate::widgets::icon_button(ui, icon::ARROW_COUNTER_CLOCKWISE, &format!("Back to the hold of {ship_name} ({c} t)")).clicked()
+                        if p.route_cargo.is_some()
+                            && crate::widgets::icon_button(ui, icon::ARROW_COUNTER_CLOCKWISE, "Return to automatic sizing").clicked()
                         {
                             p.route_cargo = None;
                         }
@@ -1401,7 +1402,17 @@ fn market_body(ui: &mut Ui, gs: &GameState, svc: &mut MarketService, st: &mut Ma
             });
             ui.add_space(6.0);
             let cargo = p.route_cargo.or(ship_cargo).unwrap_or(100);
-            let query = origin.map(|o| TradeQuery {
+            if p.route_cargo.is_some() || ship_cargo.is_none() {
+                crate::widgets::footnote(ui, &format!("What-if load · {cargo} t. Check free space and pad fit before trading."));
+            } else if cargo == 0 {
+                crate::widgets::footnote(ui, "Hold full. Free space or set a what-if load to find routes.");
+            } else {
+                crate::widgets::footnote(ui, &format!("Current ship · {cargo} t free after cargo aboard."));
+            }
+            if gs.trade_capital().is_none() {
+                crate::widgets::footnote(ui, "Balance unknown. Estimates assume sufficient funds.");
+            }
+            let query = origin.filter(|_| cargo > 0).map(|o| TradeQuery {
                 origin: o,
                 // From a station, the hop is how far from here a route sells.
                 radius_ly: if from.is_some() { p.hop } else { p.radius },
@@ -1430,6 +1441,15 @@ fn market_body(ui: &mut Ui, gs: &GameState, svc: &mut MarketService, st: &mut Ma
             if st.routes.last.is_none() && !st.routes.busy() {
                 let what = if from.is_some() { "how far to sell" } else { "the area" };
                 crate::widgets::footnote(ui, &format!("Set {what} and press Find routes. Every market in the area is loaded, so wide areas take a few seconds: this search waits for you."));
+            }
+            if let Some(Ok(routes)) = &mut st.routes.last {
+                let now = nexus_journal::Timestamp::now().0;
+                let count = routes.len();
+                routes.retain(|r| [r.from.market_updated_unix, r.to.market_updated_unix]
+                    .into_iter().all(|at| route_report_current(at, now, st.prefs.max_age_h)));
+                if count > 0 && routes.is_empty() {
+                    st.routes.last = Some(Err("Market reports expired or undated. Refresh prices and find routes again.".into()));
+                }
             }
             if let (Some(Ok(routes)), Some(origin)) = (&st.routes.last, origin) {
                 st.timing.compare(ui, routes, origin, &mut st.prefs);
@@ -6006,6 +6026,26 @@ mod tests {
     }
 
     /// Trade routes' cargo space follows the ship's hold until the commander sets one; older settings have none.
+    #[test]
+    fn route_space_and_reports_follow_current_evidence() {
+        let mut gs = GameState::default();
+        gs.fleet.current_ship_id = Some(12);
+        gs.fleet.measurements.cargo_capacity = Some(80);
+        gs.fleet.measurements.since = nexus_journal::Timestamp(20);
+        gs.inventory.cargo.updated = nexus_journal::Timestamp(19);
+        assert_eq!(free_route_space(&gs), None);
+        gs.inventory.cargo.updated = nexus_journal::Timestamp(21);
+        gs.inventory.cargo.items.push(Default::default());
+        gs.inventory.cargo.items[0].count = 35;
+        assert_eq!(free_route_space(&gs), Some(45));
+        gs.inventory.cargo.items[0].count = 80;
+        assert_eq!(free_route_space(&gs), Some(0));
+        assert!(route_report_current(401, 4000, 1.));
+        for at in [0, 400, 4001] {
+            assert!(!route_report_current(at, 4000, 1.));
+        }
+    }
+
     #[test]
     fn route_cargo_follows_the_ship_until_set() {
         let old: MarketPrefs = serde_json::from_str(r#"{"radius": 40}"#).unwrap();
