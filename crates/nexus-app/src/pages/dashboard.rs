@@ -449,6 +449,7 @@ pub enum Action {
     ReviewRing(u64, String, String, String),
     Resource(String),
     InspectStop,
+    LegalRecords,
     Create,
     Open(super::Page),
     Ask(String),

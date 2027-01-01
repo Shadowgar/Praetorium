@@ -39,6 +39,8 @@ pub(crate) struct Board {
     help_return: Option<Section>,
     jump_identity: Option<egui::Id>,
     watch_scope: Option<egui::Id>,
+    debt_identity: [Option<egui::Id>; 2],
+    legal_identity: Option<egui::Id>,
     blocked_identity: Option<egui::Id>,
     sale_identity: Option<egui::Id>,
     failure_identity: Option<egui::Id>,
@@ -107,6 +109,18 @@ fn reconcile_watch(b: &mut Board, gs: &GameState, blocked: Option<egui::Id>, fai
         b.watch_key = None;
         b.watch_scope = Some(scope);
     }
+    let mut debts = [None; 2];
+    for debt in &gs.liabilities {
+        let key = &mut debts[usize::from(debt.bounty)];
+        *key = Some(egui::Id::new((*key, debt.at.0, &debt.faction, &debt.offense,
+            &debt.location, debt.incurred, debt.remaining)));
+    }
+    for (i, title) in ["Outstanding fine", "Outstanding bounty"].into_iter().enumerate() {
+        if b.debt_identity[i] != debts[i] {
+            b.acknowledged.retain(|name| *name != title);
+        }
+    }
+    b.debt_identity = debts;
     let sale = gs.location.station.as_ref().and_then(|station| {
         let docked_at = crate::station::station_time(gs, station)?;
         Some(egui::Id::new((gs.location.system_address, station.market_id, &station.name,
@@ -883,6 +897,12 @@ pub(crate) fn render(
         objective.map(|o| o.id), &m.destination, &m.status, &m.action, m.confirmed,
     )));
     reconcile_watch(b, gs, blocked, connections.failed_request);
+    let legal = monitor::observed_status(source).and_then(|s| s.legal_state.as_ref())
+        .map(|state| egui::Id::new((gs.location.system_address, state)));
+    if b.legal_identity != legal {
+        b.acknowledged.retain(|name| *name != "Check legal status");
+        b.legal_identity = legal;
+    }
     let alerts = queue(gs, source, live, &connections, current);
     let jump = gs.neutron_warning().map(|(name, at)| egui::Id::new((
         &gs.cmdr.fid, &gs.cmdr.name, gs.session.start.0, name, at.0,
@@ -2573,6 +2593,14 @@ mod tests {
         let notices = queue(&gs, &source, true, &Connections::default(), None);
         assert!(notices.iter().any(|a| a.text == "Outstanding fine" && a.severity == "Immediate"));
         assert!(!notices.iter().any(|a| a.text == "Ship telemetry unverified"));
+        let mut b = Board::default();
+        reconcile_watch(&mut b, &gs, None, None);
+        b.acknowledged = vec!["Outstanding fine", "Low fuel"];
+        reconcile_watch(&mut b, &gs, None, None);
+        assert_eq!(b.acknowledged.len(), 2);
+        gs.liabilities[0].remaining = 500;
+        reconcile_watch(&mut b, &gs, None, None);
+        assert_eq!(b.acknowledged, ["Low fuel"]);
     }
 
     #[test]

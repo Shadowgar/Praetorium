@@ -1246,6 +1246,10 @@ impl NexusApp {
                             self.market_ui.inspect_good(market, good);
                             self.page = Page::Market;
                         }
+                        pages::dashboard::Action::LegalRecords => {
+                            self.log.inspect_legal();
+                            self.page = Page::Logbook;
+                        }
                         pages::dashboard::Action::InspectStop => {
                             if let Some(stop) = station_brief {
                                 self.market_ui.inspect_stop(stop.market);

@@ -396,6 +396,10 @@ fn columns(ui: &mut Ui, ratio: f32, left: impl FnOnce(&mut Ui), right: impl FnOn
     });
 }
 fn evidence(a: &Notice, status: &str) -> String {
+    // The cockpit sample does not date journal crimes or jump events.
+    if matches!(a.text, "Outstanding fine" | "Outstanding bounty" | "Neutron star ahead" | "Recorded neutron transit") {
+        return copy(a).2.to_owned();
+    }
     let when = if a.severity == "Immediate" || a.text == "Ship telemetry unverified" {
         status
     } else {
@@ -511,7 +515,10 @@ fn attention(
                     )
                     .fill(c.accent);
                     if ui.add(button).clicked() {
-                        *dest = Some(Action::Open(a.page));
+                        *dest = Some(match a.page {
+                            Page::Logbook => Action::LegalRecords,
+                            _ => Action::Open(a.page),
+                        });
                     }
                     if !seen && ui.button("Acknowledge").clicked() {
                         ack = Some(a.text);

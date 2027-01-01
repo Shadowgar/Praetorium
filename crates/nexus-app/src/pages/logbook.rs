@@ -16,6 +16,7 @@ pub enum Tab {
     Jumps,
     Docks,
     Ledger,
+    Legal,
 }
 
 struct EventDetail {
@@ -30,6 +31,7 @@ pub struct LogbookUi {
     pub event: Option<u16>,
     pub selected: Option<usize>,
     detail: Option<EventDetail>,
+    reveal_legal: bool,
     pub search: String,
     /// Entry indices matching the full-text search.
     search_hits: Slot<Result<(usize, Vec<usize>), String>>,
@@ -39,6 +41,12 @@ pub struct LogbookUi {
 }
 
 impl LogbookUi {
+    pub(crate) fn inspect_legal(&mut self) {
+        self.tab = Tab::Legal;
+        self.filter.clear();
+        self.reveal_legal = true;
+    }
+
     fn cancel_search(&mut self) {
         self.search_scope = Arc::new(());
         self.search_hits = Slot::default();
@@ -72,7 +80,7 @@ fn viewport(ui: &mut Ui, draw: impl FnOnce(&mut Ui)) {
 fn content(ui: &mut Ui, gs: &nexus_model::GameState, st: &mut LogbookUi, index: &Arc<RwLock<JournalIndex>>) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(12.0, 10.0);
-        if let Some(t) = crate::widgets::tabs(ui, st.tab, &[(Tab::Activity, "Activity"), (Tab::Journal, "All commanders"), (Tab::Jumps, "Travel"), (Tab::Docks, "Docking"), (Tab::Ledger, "Credits ledger")]) {
+        if let Some(t) = crate::widgets::tabs(ui, st.tab, &[(Tab::Activity, "Activity"), (Tab::Journal, "All commanders"), (Tab::Jumps, "Travel"), (Tab::Docks, "Docking"), (Tab::Ledger, "Credits ledger"), (Tab::Legal, "Legal")]) {
             st.tab = t;
         }
         if st.tab != Tab::Journal {
@@ -135,6 +143,33 @@ fn content(ui: &mut Ui, gs: &nexus_model::GameState, st: &mut LogbookUi, index: 
                     2 => ui.label(RichText::new(&d.station_type).color(pal::dim())),
                     _ => ui.label(&d.system),
                 };
+            });
+        }
+        Tab::Legal => {
+            let mut area = egui::ScrollArea::vertical().id_salt("legal-records");
+            if std::mem::take(&mut st.reveal_legal) {
+                ui.scroll_to_cursor(Some(egui::Align::TOP));
+                area = area.vertical_scroll_offset(0.);
+            }
+            area.show(ui, |ui| {
+                ui.strong(format!("Recorded legal state · {}", gs.legal_state.as_deref().unwrap_or("Unknown")));
+                ui.label("Unsettled fines and bounties from journal records. Confirm current status and amounts in Transactions.");
+                let mut shown = false;
+                for debt in gs.liabilities.iter().rev() {
+                    let label = debt.label();
+                    if matches(&label) {
+                        ui.separator();
+                        ui.add(egui::Label::new(label).wrap());
+                        shown = true;
+                    }
+                }
+                if !shown {
+                    widgets::footnote(ui, if f.is_empty() {
+                        "No outstanding liabilities found in available records."
+                    } else {
+                        "No liabilities match this filter."
+                    });
+                }
             });
         }
         Tab::Ledger => {
@@ -427,6 +462,16 @@ mod tests {
     use nexus_model::{GameState, FeedItem, history::{JumpRecord, DockRecord, LedgerEntry, LedgerCategory}};
     use nexus_journal::index::IndexedObservation;
     use nexus_journal::{LineSource, Timestamp};
+
+    #[test]
+    fn watch_opens_scoped_legal_records_without_the_previous_filter() {
+        let mut log = LogbookUi { tab: Tab::Journal, filter: "old".into(), ..Default::default() };
+        log.inspect_legal();
+        assert_eq!(log.tab, Tab::Legal);
+        assert!(log.filter.is_empty() && log.reveal_legal);
+        log.retire_scope();
+        assert!(!log.reveal_legal);
+    }
 
     #[test]
     fn design_02b_05_active_history() {
