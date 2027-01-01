@@ -3018,11 +3018,16 @@ fn plan_tab(ui: &mut Ui, gs: &GameState, db: &GalaxyDb, st: &mut MarketUi) -> Op
             return;
         }
         ui.spacing_mut().item_spacing = egui::vec2(32.0, 8.0);
-        crate::widgets::stat(ui, "Projected profit", short_credits(plan.profit()), if plan.profit() >= 0 { pal::good() } else { pal::bad() });
+        crate::widgets::stat(ui, "New purchase margin", short_credits(plan.purchase_margin()), pal::good())
+            .on_hover_text("Matched sale proceeds less new purchases, before operating costs.");
+        if plan.held_proceeds() > 0 {
+            crate::widgets::stat(ui, "Held cargo proceeds", short_credits(plan.held_proceeds()), pal::cyan())
+                .on_hover_text("Original acquisition cost is not included. These are gross proceeds.");
+        }
         crate::widgets::stat(ui, "Spend", short_credits(plan.cost), pal::cyan());
         crate::widgets::stat(ui, "Projected proceeds", short_credits(plan.revenue), pal::gold());
         crate::widgets::stat(ui, "Stops", plan.stops.len().to_string(), pal::text());
-        crate::widgets::stat(ui, "Straight-line distance", format!("{:.0} ly", plan.distance_ly), pal::text())
+        crate::widgets::stat(ui, "Straight-line distance", plan.distance_label(), pal::text())
             .on_hover_text("Sum of the straight lines between the stops; the jumps you fly add a little.");
     });
     for n in &plan.notes {
@@ -3108,7 +3113,8 @@ fn run_route(plan: &RunPlan) -> crate::pages::navigation::PlannedRoute {
             _ => points.push(Waypoint { system: s.place.system.clone(), pos: s.place.pos, star_class: None, jumps: 0, neutron: false, refuel: false, scoopable: None, value: None, note }),
         }
     }
-    let summary = format!("{} stops, {} profit, about {:.0} ly", plan.stops.len(), short_credits(plan.profit()), plan.distance_ly);
+    let summary = format!("{} stops · {} purchase margin · {} held cargo proceeds · {}", plan.stops.len(),
+        short_credits(plan.purchase_margin()), short_credits(plan.held_proceeds()), plan.distance_label());
     PlannedRoute::new("Trade run", summary, String::new(), points)
 }
 

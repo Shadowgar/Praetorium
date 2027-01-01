@@ -88,20 +88,29 @@ pub struct RunPlan {
     pub stops: Vec<Stop>,
     pub cost: i64,
     pub revenue: i64,
-    pub distance_ly: f64,
+    pub distance_ly: Option<f64>,
     /// What was left out or couldn't be found, in plain words.
     pub notes: Vec<String>,
 }
 
 impl RunPlan {
-    pub fn profit(&self) -> i64 {
-        self.revenue - self.cost
+    pub fn held_proceeds(&self) -> i64 {
+        self.legs.iter().filter(|l| l.from.is_none()).map(|l| l.tonnes * l.to.1).sum()
+    }
+
+    pub fn purchase_margin(&self) -> i64 {
+        self.revenue - self.held_proceeds() - self.cost
+    }
+
+    pub fn distance_label(&self) -> String {
+        self.distance_ly.map_or_else(|| "Distance unknown".into(), |ly| format!("{ly:.0} ly"))
     }
 }
 
 fn dist(a: Option<[f64; 3]>, b: Option<[f64; 3]>) -> Option<f64> {
     let (a, b) = (a?, b?);
-    Some(((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt())
+    let d = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
+    d.is_finite().then_some(d)
 }
 
 fn place_of(m: &StationMarket) -> Place {
@@ -364,7 +373,7 @@ pub fn plan(db: &GalaxyDb, input: &PlanInput) -> Result<RunPlan, String> {
     // 5. Stops, in an order that buys before it sells.
     let (stops, distance_ly, cyclic) = order_stops(input.origin, &legs);
     if cyclic {
-        notes.push("Some goods are bought where others are sold and the other way round: one of those stations needs a second visit.".into());
+        notes.push("Some goods are bought where others are sold and the other way round: return visits are included for sales after collection.".into());
     }
     let cost = legs.iter().filter_map(|l| l.from.as_ref().map(|f| f.1 * l.tonnes)).sum();
     let revenue = legs.iter().map(|l| l.to.1 * l.tonnes).sum();
@@ -374,7 +383,7 @@ pub fn plan(db: &GalaxyDb, input: &PlanInput) -> Result<RunPlan, String> {
 /// Orders the stations of a run: each good bought before it's sold, shortest straight-line trip
 /// from `origin` (every order is tried for up to eight stations, the nearest next one beyond).
 /// Returns the stops, the trip length, and whether the goods' order could not be met everywhere.
-pub fn order_stops(origin: [f64; 3], legs: &[Leg]) -> (Vec<Stop>, f64, bool) {
+pub fn order_stops(origin: [f64; 3], legs: &[Leg]) -> (Vec<Stop>, Option<f64>, bool) {
     let mut places: Vec<Place> = Vec::new();
     let idx = |p: &Place, places: &mut Vec<Place>| match places.iter().position(|q| q.market_id == p.market_id) {
         Some(i) => i,
@@ -385,13 +394,13 @@ pub fn order_stops(origin: [f64; 3], legs: &[Leg]) -> (Vec<Stop>, f64, bool) {
     };
     // before[j]: stops that must come before stop j.
     let mut before: Vec<Vec<usize>> = Vec::new();
-    let mut acts: Vec<(Vec<Act>, Vec<Act>)> = Vec::new();
+    let mut acts: Vec<(Vec<Act>, Vec<(Option<usize>, Act)>)> = Vec::new();
     for l in legs {
         let to = idx(&l.to.0, &mut places);
         let from = l.from.as_ref().map(|f| idx(&f.0, &mut places));
         before.resize(places.len(), Vec::new());
         acts.resize(places.len(), (Vec::new(), Vec::new()));
-        acts[to].1.push((l.name.clone(), l.tonnes, l.to.1));
+        acts[to].1.push((from, (l.name.clone(), l.tonnes, l.to.1)));
         if let Some(f) = from {
             acts[f].0.push((l.name.clone(), l.tonnes, l.from.as_ref().map_or(0, |x| x.1)));
             if f != to && !before[to].contains(&f) {
@@ -400,10 +409,10 @@ pub fn order_stops(origin: [f64; 3], legs: &[Leg]) -> (Vec<Stop>, f64, bool) {
         }
     }
     let n = places.len();
-    let leg = |a: Option<[f64; 3]>, b: Option<[f64; 3]>| dist(a, b).unwrap_or(0.0);
+    let leg = |a: Option<[f64; 3]>, b: Option<[f64; 3]>| dist(a, b).unwrap_or(f64::INFINITY);
     let mut order: Vec<usize> = Vec::new();
     let mut cyclic = false;
-    if n > 0 && n <= 8 {
+    if n > 0 && n <= 8 && places.iter().all(|p| dist(Some(origin), p.pos).is_some()) {
         // Depth-first over the orders the precedence allows, keeping the shortest.
         fn search(
             at: Option<[f64; 3]>,
@@ -453,17 +462,29 @@ pub fn order_stops(origin: [f64; 3], legs: &[Leg]) -> (Vec<Stop>, f64, bool) {
         }
     }
     let mut at = Some(origin);
-    let mut total = 0.0;
-    let stops = order
-        .into_iter()
-        .map(|j| {
-            let d = dist(at, places[j].pos);
-            total += d.unwrap_or(0.0);
-            at = places[j].pos.or(at);
-            let (buys, sells) = acts[j].clone();
-            Stop { place: places[j].clone(), buys, sells, leg_ly: d }
-        })
-        .collect();
+    let mut total = Some(0.0);
+    let mut stops = Vec::new();
+    let mut append = |j: usize, buys: Vec<Act>, sells: Vec<Act>| {
+        if buys.is_empty() && sells.is_empty() { return; }
+        let d = dist(at, places[j].pos);
+        total = total.zip(d).map(|(sum, leg)| sum + leg);
+        at = places[j].pos;
+        stops.push(Stop { place: places[j].clone(), buys, sells, leg_ly: d });
+    };
+    let mut visited = vec![false; n];
+    let mut returns = Vec::new();
+    for j in order {
+        let (buys, sales) = std::mem::take(&mut acts[j]);
+        let mut ready = Vec::new();
+        let mut later = Vec::new();
+        for (source, sale) in sales {
+            if source.is_none_or(|i| visited[i]) { ready.push(sale); } else { later.push(sale); }
+        }
+        append(j, buys, ready);
+        visited[j] = true;
+        if !later.is_empty() { returns.push((j, later)); }
+    }
+    for (j, sales) in returns { append(j, Vec::new(), sales); }
     (stops, total, cyclic)
 }
 
@@ -490,11 +511,31 @@ mod tests {
         // 0 → 20 (buy B) → 50 (buy A) → 60 (sell B) → 10 (sell A) = 20+30+10+50 = 110;
         // 0 → 20 → 50 → 10 → 60 = 20+30+40+50 = 140.
         assert_eq!(ids, vec![3, 1, 4, 2]);
-        assert!((total - 110.0).abs() < 1e-9);
+        assert!((total.unwrap() - 110.0).abs() < 1e-9);
         assert!(!cyclic);
         assert_eq!(stops[0].buys.len(), 1);
         assert_eq!(stops[3].sells, vec![("Gold".to_string(), 10, 200)]);
         assert_eq!(stops[0].leg_ly, Some(20.0));
+    }
+
+    #[test]
+    fn cyclic_trade_defers_only_outstanding_sales_and_counts_return_distance() {
+        let legs = [leg(Some((1, 10.)), (2, 30.)), leg(Some((2, 30.)), (1, 10.)), leg(None, (1, 10.))];
+        let (stops, total, cyclic) = order_stops([0.;3], &legs);
+        assert!(cyclic);
+        assert_eq!(total, Some(50.));
+        assert_eq!(stops.iter().map(|s| (s.place.market_id, s.buys.len(), s.sells.len())).collect::<Vec<_>>(),
+            [(1,1,1),(2,1,1),(1,0,1)]);
+    }
+
+    #[test]
+    fn unknown_station_does_not_bridge_a_trade_leg() {
+        let mut l = leg(Some((1, 10.)), (2, 30.));
+        l.from.as_mut().unwrap().0.pos = None;
+        let (stops, total, cyclic) = order_stops([0.;3], &[l]);
+        assert!(!cyclic);
+        assert_eq!(total, None);
+        assert!(stops.iter().all(|s| s.leg_ly.is_none()));
     }
 
     #[test]
@@ -503,7 +544,7 @@ mod tests {
         let (stops, total, _) = order_stops([0.0; 3], &legs);
         assert_eq!(stops.len(), 2, "one seller, one buyer");
         assert_eq!(stops[1].sells.len(), 2, "both sales at the buyer");
-        assert!((total - 30.0).abs() < 1e-9);
+        assert!((total.unwrap() - 30.0).abs() < 1e-9);
     }
 
     #[test]
@@ -546,6 +587,8 @@ mod tests {
         assert!(silver.found_to);
         // 394 t of free space shared: gold first (10,500 Cr/t profit, the 294 t still wanted), then silver (3,000 Cr/t).
         assert_eq!(bought.tonnes, 294);
+        assert_eq!(p.held_proceeds(), 6 * 20_000);
+        assert_eq!(p.purchase_margin(), 294 * 10_500 + 100 * 3_000);
         assert_eq!(silver.tonnes, 100);
         assert!(p.notes.iter().any(|n| n.starts_with("Silver: 100 of 400 t fit (hold space)")), "{:?}", p.notes);
         assert_eq!(p.revenue, 300 * 20_000 + 100 * 4_000);
@@ -616,6 +659,6 @@ mod tests {
         assert_eq!(from, vec![("A Mart".to_string(), 30), ("B Mart".to_string(), 40)], "neither has 100 t: both are used");
         let names: Vec<&str> = p.stops.iter().map(|s| s.place.station.as_str()).collect();
         assert_eq!(names, vec!["B Mart", "A Mart", "Hub Port"], "on the way out");
-        assert!((p.distance_ly - 50.0).abs() < 1e-9);
+        assert!((p.distance_ly.unwrap() - 50.0).abs() < 1e-9);
     }
 }
