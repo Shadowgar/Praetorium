@@ -429,6 +429,9 @@ fn edastro_records_batch_acknowledgments_without_assuming_every_event_was_accept
     let status = h.uplink().status().edastro;
     assert!(status.last_success.is_some());
     assert_eq!(status.sent, 1);
+    assert_eq!(status.unresolved, 2);
+    assert!(status.recovered);
+    assert!(status.last_error.unwrap().contains("2 quarantined records"));
 }
 
 #[test]
