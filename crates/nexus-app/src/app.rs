@@ -574,7 +574,8 @@ impl NexusApp {
             self.market.set_watch_scope(Some(&model));
             self.market.drain_price_alerts(&mut incoming);
         }
-        for a in incoming {
+        for mut a in incoming {
+            if !self.settings.exobio.apply_notice(&mut a) { continue; }
             // Apply the same duplicate decision to speech, overlay and history.
             if !self.alert_history.push(&a) { continue; }
             let prio = match a.priority {

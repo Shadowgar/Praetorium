@@ -116,9 +116,15 @@ pub struct ExobioUi {
 }
 
 /// What the Exobiology page keeps in settings.json.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExobioPrefs {
+    pub mute_completion: bool,
+    pub highlight_value: bool,
+    #[serde(default = "default_sample_millions")]
+    pub sample_millions: u8,
+    pub highlight_rare: bool,
+    pub max_previous: u8,
     /// How far each commander cleared their unsold Vista Genomics list (by FID, or by name where the journals give
     /// none): the newest sample listed then, or the newest sale the game logged without its samples. The list is
     /// rebuilt from the journals at every start, and the model starts with this, so those samples stay off it; the
@@ -126,7 +132,66 @@ pub struct ExobioPrefs {
     pub cleared: BTreeMap<String, Timestamp>,
 }
 
+#[test]
+fn biological_notice_rules_share_one_alert_and_keep_sampling_guidance() {
+    use nexus_model::{Alert, AlertKind, Priority, alerts::OrganicNotice};
+    let mut prefs: ExobioPrefs = serde_json::from_str(r#"{"cleared":{}}"#).unwrap();
+    let mut a = Alert::new(Timestamp(1), AlertKind::Exobiology, Priority::Normal, "Sample").detail("Move 500 m");
+    a.organic = Some(OrganicNotice::FirstSample { base: Some(10_000_000), previous_records: 0 });
+    assert!(prefs.apply_notice(&mut a));
+    assert_eq!(a.priority, Priority::Normal);
+    prefs.highlight_value = true;
+    prefs.highlight_rare = true;
+    let mut unknown = a.clone();
+    unknown.organic = Some(OrganicNotice::FirstSample { base: None, previous_records: 1 });
+    assert!(prefs.apply_notice(&mut unknown));
+    assert_eq!(unknown.priority, Priority::Normal);
+    assert!(prefs.apply_notice(&mut a));
+    assert_eq!(a.priority, Priority::High);
+    assert!(a.detail.contains("Cr base") && a.detail.contains("species: 0") && a.detail.contains("Move 500 m"));
+    let mut log = crate::alert_history::AlertHistory::default();
+    assert!(log.push(&a));
+    assert!(!log.push(&a));
+    a.organic = Some(OrganicNotice::Complete);
+    assert!(prefs.apply_notice(&mut a));
+    prefs.mute_completion = true;
+    assert!(!prefs.apply_notice(&mut a));
+}
+
+fn default_sample_millions() -> u8 { 10 }
+
+impl Default for ExobioPrefs {
+    fn default() -> Self {
+        Self { mute_completion: false, highlight_value: false, sample_millions: default_sample_millions(),
+            highlight_rare: false, max_previous: 0, cleared: Default::default() }
+    }
+}
+
 impl ExobioPrefs {
+    pub(crate) fn apply_notice(&self, alert: &mut nexus_model::Alert) -> bool {
+        use nexus_model::alerts::OrganicNotice;
+        match alert.organic {
+            None => true,
+            Some(OrganicNotice::Complete) => !self.mute_completion,
+            Some(OrganicNotice::FirstSample { base, previous_records }) => {
+                let mut reasons = Vec::new();
+                if self.highlight_value && let Some(value) = base.filter(|v| *v >= i64::from(self.sample_millions.max(1)) * 1_000_000) {
+                    reasons.push(format!("{} Cr base", nexus_data::names::group_digits(value)));
+                }
+                if self.highlight_rare && previous_records <= usize::from(self.max_previous) {
+                    reasons.push(format!("Prior journal records for this species: {previous_records}"));
+                }
+                if !reasons.is_empty() {
+                    alert.priority = nexus_model::Priority::High;
+                    let note = reasons.join(". ");
+                    alert.detail = if alert.detail.is_empty() { note.clone() } else { format!("{note} · {}", alert.detail) };
+                    alert.speech = Some(format!("{}. {note}. {}", alert.title, alert.speech.as_deref().unwrap_or_default()));
+                }
+                true
+            }
+        }
+    }
+
     /// Keeps that `cmdr` cleared the list up to `upto`; never an earlier time than a Clear before.
     pub fn clear(&mut self, cmdr: &str, upto: Timestamp) {
         let kept = self.cleared.entry(cmdr.to_string()).or_insert(upto);

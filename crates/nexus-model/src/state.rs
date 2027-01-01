@@ -2102,6 +2102,11 @@ impl GameState {
                 self.feed(ts, "ScanOrganic", format!("Sample 1/3: {species}"));
                 alerts.push_with(|| {
                     let mut a = Alert::new(ts, AlertKind::Exobiology, Priority::Normal, format!("{species}: sample 1 of 3"));
+                    a.organic = Some(crate::alerts::OrganicNotice::FirstSample {
+                        base: self.exobio.current.as_ref().and_then(|c| c.value),
+                        previous_records: self.exobio.latest_analysis.iter()
+                            .filter(|((_, _, symbol, _), at)| symbol == &o.species && **at < ts).count(),
+                    });
                     if let Some(r) = range {
                         a = a.detail(format!("Move at least {r} m before the next sample")).speak(format!("Sample one logged. Move {r} metres."));
                     }
@@ -2118,13 +2123,15 @@ impl GameState {
                 let payout = rec.expected_payout();
                 self.feed(ts, "ScanOrganic", format!("Analysed {species}: {} Cr base", compact_credits(rec.value)));
                 alerts.push_with(|| {
-                    Alert::new(ts, AlertKind::Exobiology, Priority::High, format!("Analysis complete: {species}"))
+                    let mut alert = Alert::new(ts, AlertKind::Exobiology, Priority::High, format!("Analysis complete: {species}"))
                         .detail(format!(
                             "{} Cr{}",
                             group_digits(rec.value),
                             if rec.bonus_expected { format!(" base ({} if first logged)", compact_credits(payout)) } else { " base".into() }
                         ))
-                        .speak(format!("Analysis complete. {species}. Base value {}.", spoken_credits(rec.value)))
+                        .speak(format!("Analysis complete. {species}. Base value {}.", spoken_credits(rec.value)));
+                    alert.organic = Some(crate::alerts::OrganicNotice::Complete);
+                    alert
                 });
             }
         }

@@ -450,6 +450,20 @@ pub fn show(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
                         cx.changed = true;
                     }
                 });
+                let bio = &mut s.exobio;
+                cx.changed |= g.switch(&mut bio.highlight_value, "High-value species", "Highlight the first sample by base value, excluding first discovery bonuses.");
+                if bio.highlight_value {
+                    g.row("Minimum base value", "Millions of credits", |ui| {
+                        cx.changed |= ui.add(egui::DragValue::new(&mut bio.sample_millions).range(1..=20).suffix(" M Cr")).changed();
+                    });
+                }
+                cx.changed |= g.switch(&mut bio.highlight_rare, "Personally rare species", "Highlight the first sample when your journal has few prior analyses of that species.");
+                if bio.highlight_rare {
+                    g.row("Maximum previous records", "Zero highlights species new to your journal.", |ui| {
+                        cx.changed |= ui.add(egui::DragValue::new(&mut bio.max_previous).range(0..=100)).changed();
+                    });
+                }
+                cx.changed |= g.switch(&mut bio.mute_completion, "Mute analysis completion", "Hide completion notices and their speech. Your collection still updates.");
                 cx.changed |= g.switch(&mut s.auto_page, "Follow my flight", "Exploration while you fly a system, Exobiology near a planet with life, Navigation in the galaxy map or when a jump charges or the system is done. Only while you're on one of those pages.");
                 g.row("Planet view below", "Closer than this to a planet with biology left to analyse, Exobiology opens instead of Exploration, until you climb a tenth higher.", |ui| {
                     cx.changed |= slider(ui, &mut s.auto_page_altitude_km, 10.0..=500.0, 0, " km");
