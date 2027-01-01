@@ -443,6 +443,7 @@ pub enum Action {
     CombatClaims(Option<bool>),
     SurveyBody(u64, u32),
     SampleBody(u64, u32),
+    SampleRecord(u64, u32, super::exobio::SampleReview),
     MarketGood(u64, String),
     ReviewDestination(String),
     ReviewRing(u64, String, String, String),

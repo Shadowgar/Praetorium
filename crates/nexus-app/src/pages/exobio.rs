@@ -84,6 +84,7 @@ struct KnownSpecies {
 pub struct ExobioUi {
     collection: collection::Study,
     receipt: Option<(Timestamp, i64)>,
+    sample_review: Option<(u64, u32, SampleReview)>,
     pub tab: Tab,
     strategy: Strategy,
     target: usize,
@@ -139,6 +140,7 @@ impl Default for ExobioUi {
         ExobioUi {
             collection: Default::default(),
             receipt: None,
+            sample_review: None,
             tab: Tab::ThisSystem,
             strategy: Strategy::Bonus,
             target,
@@ -172,10 +174,57 @@ const ROWS: usize = 25;
 /// Planets on a bonus-hunt tour.
 const TOUR_PLANETS: usize = 15;
 
+#[derive(Clone, PartialEq, Eq)]
+pub enum SampleReview {
+    Chain(String, Option<String>, Timestamp, Timestamp, u8),
+    Held(String, Option<String>, Timestamp),
+    Genus(String),
+}
+
+impl SampleReview {
+    pub(crate) fn chain(s: &nexus_model::exobio::SampleInProgress) -> Self {
+        Self::Chain(s.species_symbol.clone(), s.variant.clone(), s.started, s.observed_at, s.stage)
+    }
+
+    pub(crate) fn held(s: &nexus_model::exobio::BioRecord) -> Self {
+        Self::Held(s.species_symbol.clone(), s.variant_symbol.clone(), s.ts)
+    }
+
+    fn detail(&self, gs: &GameState, address: u64, body: u32) -> Option<String> {
+        match self {
+            Self::Chain(..) => {
+                let s = gs.exobio.current.as_ref().filter(|s| s.system_address == address
+                    && s.body_id == body && &Self::chain(s) == self)?;
+                Some(format!("{} · {} · {} / 3 recorded · {}", s.species, s.body_name, s.stage,
+                    s.colony_range_m.map_or_else(|| "Separation unknown".into(), |n| format!("Required separation {n} m"))))
+            }
+            Self::Held(..) => {
+                let mut rows = gs.exobio.unsold.iter().filter(|s| s.system_address == address
+                    && s.body_id == body && &Self::held(s) == self);
+                let s = rows.next()?;
+                if rows.next().is_some() { return None; }
+                let value = if s.value > 0 { format!("{} base", credits(s.value)) } else { "Base unknown".into() };
+                Some(format!("{} · {} · analysis listed · {value} · verify at Vista", s.species, s.body_name))
+            }
+            Self::Genus(name) => {
+                let b = gs.exploration.systems.get(&address)?.bodies.get(&body)?;
+                b.genuses.contains(name).then(|| format!("{name} · {} · DSS genus only · collection unconfirmed", b.name))
+            }
+        }
+    }
+}
+
 impl ExobioUi {
+    pub(crate) fn inspect_sample(&mut self, gs: &GameState, address: u64, id: u32, sample: SampleReview) {
+        self.inspect_body(gs, address, id);
+        self.sample_review = Some((address, id, sample));
+    }
+
     pub(crate) fn inspect_body(&mut self, gs: &GameState, address: u64, id: u32) {
         self.tab = Tab::ThisSystem;
         self.receipt = None;
+        self.confirm_clear = false;
+        self.sample_review = None;
         let body = gs.exploration.current_system()
             .filter(|s| s.address == address && gs.location.system_address == address && !gs.location.hyperspace)
             .and_then(|s| s.bodies.get(&id))
@@ -190,10 +239,12 @@ impl ExobioUi {
     pub(crate) fn inspect_sales(&mut self, sale: Option<(Timestamp, i64)>) {
         self.tab = Tab::ThisSystem;
         self.confirm_clear = false;
+        self.sample_review = None;
         self.receipt = sale;
     }
 
     pub fn retire_commander_results(&mut self) {
+        self.sample_review = None;
         self.receipt = None;
         self.collection = Default::default();
         self.timed = None;
@@ -245,6 +296,11 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut ExobioUi, spansh: &nexus_spans
     ui.add_space(GAP);
     match st.tab {
         Tab::ThisSystem => {
+            if let Some((address, body, selection)) = &st.sample_review {
+                ui.strong(format!("Dashboard selection · system {address} / body {body}"));
+                ui.label(selection.detail(gs, *address, *body).unwrap_or_else(|| "Record changed or ambiguous. Review current samples.".into()));
+                if ui.button("Dismiss sample review").clicked() { st.sample_review = None; }
+            }
             if st.clear_changed {
                 footnote(ui, "The journal changed before clearing. Review the current samples and sales.");
             }
@@ -1158,6 +1214,24 @@ mod tests {
             value: 19_010_800,
             bonus_expected: false,
         }
+    }
+
+    #[test]
+    fn dashboard_sample_rechecks_exact_species_and_unique_analysis() {
+        let mut gs = GameState::default();
+        let mut row = record("Stratum", 10);
+        row.species_symbol = "one".into();
+        let selection = SampleReview::held(&row);
+        gs.exobio.unsold.push(row.clone());
+        row.species_symbol = "two".into();
+        row.species = "Second".into();
+        gs.exobio.unsold.push(row);
+        assert!(selection.detail(&gs, 100, 2).unwrap().contains("Stratum"));
+        assert!(selection.detail(&gs, 101, 2).is_none());
+        gs.exobio.unsold.push(gs.exobio.unsold[0].clone());
+        assert!(selection.detail(&gs, 100, 2).is_none());
+        gs.exobio.unsold.retain(|r| r.species_symbol != "one");
+        assert!(selection.detail(&gs, 100, 2).is_none());
     }
 
     #[test]

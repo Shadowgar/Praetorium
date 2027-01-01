@@ -1217,6 +1217,10 @@ impl NexusApp {
                             self.explo.inspect_body(address, id);
                             self.page = Page::Exploration;
                         }
+                        pages::dashboard::Action::SampleRecord(address, id, sample) => {
+                            self.exo.inspect_sample(gs, address, id, sample);
+                            self.page = Page::Exobiology;
+                        }
                         pages::dashboard::Action::SampleBody(address, id) => {
                             self.exo.inspect_body(gs, address, id);
                             self.page = Page::Exobiology;

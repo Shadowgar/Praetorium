@@ -247,6 +247,7 @@ struct Item {
     body: Option<(u64, u32)>,
     market: Option<(u64, String)>,
     resource: Option<String>,
+    sample: Option<crate::pages::exobio::SampleReview>,
     sale: Option<(nexus_journal::Timestamp, i64)>,
     bond: Option<bool>,
     ambiguous: bool,
@@ -269,6 +270,10 @@ impl Item {
     }
     fn origin(mut self, source: impl egui::AsId) -> Self {
         self.origin = Some(Id::new(source));
+        self
+    }
+    fn sample(mut self, selection: crate::pages::exobio::SampleReview) -> Self {
+        self.sample = Some(selection);
         self
     }
     fn resource(mut self, symbol: &str) -> Self {
@@ -679,6 +684,7 @@ impl Instrument {
                             if active.is_some() { "Sampling" } else { "Recorded" })
                             .origin((s.system_address, s.body_id, &s.species_symbol, &s.variant, s.started.0, s.observed_at.0))
                             .body(s.system_address, s.body_id)
+                            .sample(crate::pages::exobio::SampleReview::chain(s))
                             .graphic(Graphic::Samples(s.stage as usize))
                             .evidence(format!(
                                 "{} · system {} / body {} · {}\n{}",
@@ -701,6 +707,7 @@ impl Instrument {
                         Item::new(&b.species, &b.genus, "3 / 3", "Complete · held")
                             .origin((b.system_address, b.body_id, &b.species_symbol, &b.variant_symbol, b.ts.0))
                             .body(b.system_address, b.body_id)
+                            .sample(crate::pages::exobio::SampleReview::held(b))
                             .graphic(Graphic::Samples(3))
                             .evidence(format!("{} · system {} / body {} · {} · Base {}",
                                 b.body_name, b.system_address, b.body_id, stamp(b.ts), credits(b.value))),
@@ -743,6 +750,8 @@ impl Instrument {
                                     "Unknown",
                                     "Sampling unverified",
                                 )
+                                .body(s.system_address, s.body_id)
+                                .sample(crate::pages::exobio::SampleReview::Genus(genus.clone()))
                                 .graphic(Graphic::UnknownSamples)
                                 .caution()
                                 .evidence(
@@ -1544,7 +1553,7 @@ impl Instrument {
         live.items.iter().find(|r| {
             !r.ambiguous && r.origin == item.origin && r.key == item.key
                 && r.workspace == item.workspace && r.review == item.review && r.name == item.name
-                && r.bond == item.bond && r.sale == item.sale && r.body == item.body && r.market == item.market && r.resource == item.resource
+                && r.sample == item.sample && r.bond == item.bond && r.sale == item.sale && r.body == item.body && r.market == item.market && r.resource == item.resource
                 && r.buyer == item.buyer && (item.buyer.is_some() || r.sub == item.sub)
                 && r.value == item.value && r.state == item.state && r.evidence == item.evidence
         })
@@ -1589,6 +1598,9 @@ impl Instrument {
                 (Page::Exobiology, ReviewTarget::Body(a, b)) => Some(Action::SampleBody(*a, *b)),
                 _ => None,
             };
+        }
+        if let (Some((address, id)), Some(selection)) = (current.body, &current.sample) {
+            return Some(Action::SampleRecord(address, id, selection.clone()));
         }
         if self.mode == Combat { return Some(Action::CombatClaims(current.bond)); }
         if let Some((at, amount)) = current.sale {
@@ -1984,7 +1996,8 @@ mod targeted_review {
         assert_eq!(v.items.len(), 2);
         assert_eq!(v.items[0].value, "2 / 3");
         assert_eq!(v.items[1].name, "Second");
-        assert!(matches!(v.handoff(1, &v), Some(Action::SampleBody(11, 2))));
+        assert!(matches!(v.handoff(1, &v), Some(Action::SampleRecord(11, 2, crate::pages::exobio::SampleReview::Held(..)))));
+        assert!(matches!(v.handoff(0, &v), Some(Action::SampleRecord(11, 2, crate::pages::exobio::SampleReview::Chain(..)))));
         assert_eq!(v.aside, "1 complete here · 3 held overall");
         for key in ["11 / body 1", "22 / body 2", "11 / body 2"] {
             assert!(v.records.iter().any(|r| r.contains(key)));
