@@ -214,6 +214,10 @@ pub(super) fn show(ui: &mut Ui, gs: &GameState, nav: &mut NavUi, db: Option<&Gal
         .as_ref()
         .is_some_and(|p| !p.complete() && p.carrier().is_some())
     {
+        if reveal {
+            ui.scroll_to_cursor(Some(egui::Align::TOP));
+        }
+        ui.label("Ship fuel · Check the cockpit gauge. Ship refill detours are unavailable while following a carrier itinerary.");
         return;
     }
     if let Some((kind, count)) = nav.refill.resume.as_ref().map(|p| (p.kind, p.remaining().len())) {

@@ -574,6 +574,7 @@ impl Board {
 
 fn preferences(ui: &mut Ui, p: &mut Preferences, b: &mut Board, next: &mut Section, mode: Activity) {
     ui.spacing_mut().item_spacing = egui::vec2(12., 8.);
+    let mut reveal_favorites = false;
     let wide = ui.available_width() >= 660.;
     ui.columns(if wide { 2 } else { 1 }, |columns| {
         columns[0].group(|ui| {
@@ -609,7 +610,7 @@ fn preferences(ui: &mut Ui, p: &mut Preferences, b: &mut Board, next: &mut Secti
             });
             ui.label(format!("Saved workspace favorites: {}", p.favorites.len() + usize::from(p.about_pinned)));
             ui.horizontal_wrapped(|ui| {
-                ui.toggle_value(&mut b.managing_favorites, "Manage favorites");
+                reveal_favorites = ui.toggle_value(&mut b.managing_favorites, "Manage favorites").changed();
                 if ui.button("Reset display preferences").clicked() {
                     b.reset_display(p);
                 }
@@ -654,7 +655,10 @@ fn preferences(ui: &mut Ui, p: &mut Preferences, b: &mut Board, next: &mut Secti
         ui.add_space(8.);
         ui.group(|ui| {
             ui.set_width(ui.available_width());
-            ui.strong("Favorite workspaces");
+            let header = ui.strong("Favorite workspaces");
+            if reveal_favorites && header.rect.bottom() + 48. > ui.clip_rect().bottom() {
+                header.scroll_to_me(Some(egui::Align::TOP));
+            }
             ui.checkbox(&mut p.about_pinned, "Welcome / About");
             let count = (ui.available_width() / 200.).floor().clamp(1., 4.) as usize;
             ui.columns(count, |columns| {
@@ -709,10 +713,10 @@ fn guide_search(ui: &mut Ui, b: &mut Board) -> bool {
 #[cfg(test)]
 fn glossary(ui: &mut Ui, b: &mut Board, destination: &mut Option<Action>) {
     guide_search(ui, b);
-    guide_records(ui, b, destination);
+    guide_records(ui, b, destination, &mut Section::Help);
 }
 
-fn guide_records(ui: &mut Ui, b: &Board, destination: &mut Option<Action>) {
+fn guide_records(ui: &mut Ui, b: &mut Board, destination: &mut Option<Action>, next: &mut Section) {
     let query = b.query.trim().to_lowercase();
     let terms = [
         (
@@ -755,7 +759,7 @@ fn guide_records(ui: &mut Ui, b: &Board, destination: &mut Option<Action>) {
         ("Survey earnings", "Recorded payouts can include data gathered before login. Session rates include other activities. Unsold data remains at risk.", Page::Exploration),
         ("Redemption", "A sale records proceeds. Transfers can also change your balance.", Page::Logbook),
         ("Mission history", "A completed mission belongs to its recorded destination. An ongoing objective can remain active between missions.", Page::Objectives),
-        ("Watch · acknowledged / resolved", "Acknowledgement records that you saw a condition. Urgent warnings remain visible until the condition clears.", Page::Logbook),
+        ("Watch · acknowledged / resolved", "Acknowledgement records that you saw a condition. Urgent warnings remain visible until the condition clears.", Page::Dashboard),
         ("Demand", "The amount a buyer reported wanting at the time of a market observation. Check again before selling.", Page::Market),
         ("Power allocation", "SYS, ENG and WEP show how power is distributed. Capacitor charge is separate.", Page::Fleet),
         (
@@ -796,7 +800,18 @@ fn guide_records(ui: &mut Ui, b: &Board, destination: &mut Option<Action>) {
                     ui.set_width(ui.available_width());
                     ui.label(RichText::new(term).font(bold(13.)).color(pal::accent()));
                     ui.label(text);
-                    shortcuts(ui, &[page], destination);
+                    if page != Page::Dashboard {
+                        shortcuts(ui, &[page], destination);
+                    } else if term.starts_with("Watch ·") {
+                        if ui.button("Open Operational Watch").clicked() {
+                            b.watch_key = None;
+                            b.watch_tab = 0;
+                            b.previous = Some(Section::Help);
+                            *next = Section::Watch;
+                        }
+                    } else if ui.button("Open display preferences").clicked() {
+                        *next = Section::Display;
+                    }
                 });
             }
         });
@@ -1629,7 +1644,7 @@ pub(crate) fn render(
                         }
                         Section::Watch => unreachable!(),
                         Section::Display => preferences(ui, p, b, &mut next, mode),
-                        Section::Help => guide_records(ui, b, &mut destination),
+                        Section::Help => guide_records(ui, b, &mut destination, &mut next),
                         Section::Context => {
                             context_heading(ui);
                             ui.label("Current mission progress is checked again when you send.");
@@ -1852,6 +1867,24 @@ mod tests {
         assert!(screen.names.iter().any(|n| n == "Search Dashboard terminology"));
         screen.click(Page::Fleet.label(), &mut draw);
         assert!(matches!(destination, Some(Action::Open(Page::Fleet))));
+    }
+
+    #[test]
+    fn guide_opens_dashboard_controls_without_leaving_the_workspace() {
+        for (query, label, expected) in [
+            ("Activity pin", "Open display preferences", Section::Display),
+            ("Layout lock", "Open display preferences", Section::Display),
+            ("acknowledged / resolved", "Open Operational Watch", Section::Watch),
+        ] {
+            let mut screen = Screen::new(660., 540.);
+            let mut board = Board { query: query.into(), ..Default::default() };
+            let mut next = Section::Help;
+            let mut destination = None;
+            let mut draw = |ui: &mut Ui| guide_records(ui, &mut board, &mut destination, &mut next);
+            screen.settle(&mut draw);
+            screen.click(label, &mut draw);
+            assert!(next == expected && destination.is_none());
+        }
     }
 
     #[test]

@@ -417,6 +417,24 @@ fn evidence(a: &Notice, status: &str) -> String {
     };
     format!("{} · {when}", copy(a).2)
 }
+fn inspection(a: &Notice) -> Action {
+    match a.page {
+        Page::Settings if matches!(a.text, "Journal not live" | "Ship telemetry unverified") => Action::JournalSettings,
+        Page::Exploration => Action::Holdings(Page::Exploration),
+        Page::Logbook => Action::LegalRecords,
+        Page::Navigation => {
+            use crate::pages::navigation::Reveal;
+            Action::InspectNavigation(match a.text {
+                "Low fuel" => Reveal::Fuel,
+                "Route request failed" => Reveal::Failure,
+                "Itinerary change unsaved" | "Itinerary not restored" => Reveal::Recovery,
+                _ => Reveal::Itinerary,
+            })
+        }
+        _ => Action::Open(a.page),
+    }
+}
+
 fn attention(
     ui: &mut Ui,
     c: Colors,
@@ -530,19 +548,7 @@ fn attention(
                     )
                     .fill(c.accent);
                     if ui.add(button).clicked() {
-                        *dest = Some(match a.page {
-                            Page::Logbook => Action::LegalRecords,
-                            Page::Navigation => {
-                                use crate::pages::navigation::Reveal;
-                                Action::InspectNavigation(match a.text {
-                                    "Low fuel" => Reveal::Fuel,
-                                    "Route request failed" => Reveal::Failure,
-                                    "Itinerary change unsaved" | "Itinerary not restored" => Reveal::Recovery,
-                                    _ => Reveal::Itinerary,
-                                })
-                            }
-                            _ => Action::Open(a.page),
-                        });
+                        *dest = Some(inspection(a));
                     }
                     if !seen && ui.button("Acknowledge").clicked() {
                         ack = Some(a.text);
@@ -870,6 +876,16 @@ pub(super) fn preview(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn watch_inspection_distinguishes_source_from_save_and_service_notices() {
+        let notice = |text, page| Notice { text, page, severity: "Before action", response: "" };
+        for text in ["Journal not live", "Ship telemetry unverified"] {
+            assert!(matches!(inspection(&notice(text, Page::Settings)), Action::JournalSettings));
+        }
+        assert!(matches!(inspection(&notice("Settings not saved", Page::Settings)), Action::Open(Page::Settings)));
+        assert!(matches!(inspection(&notice("Cartography held", Page::Exploration)), Action::Holdings(Page::Exploration)));
+    }
 
     #[test]
     fn watch_compact_register_preserves_source_and_acknowledgement() {

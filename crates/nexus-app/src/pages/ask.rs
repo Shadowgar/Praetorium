@@ -160,7 +160,7 @@ pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut Ai
                                 }
                                 let copy = svc.selections.iter().find(|s| s.name == name);
                                 let value = copy.map_or_else(
-                                    || "Select a copy in Dashboard context.".to_string(),
+                                    || "Current reading unavailable.".to_string(),
                                     |s| format!("Saved copy · {}", s.value),
                                 );
                                 inspecting |= super::dashboard::inspect_record(col, name, &value, colors);

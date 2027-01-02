@@ -1311,6 +1311,10 @@ impl NexusApp {
                                 });
                             ask_submission = Some((question, false, target));
                         }
+                        pages::dashboard::Action::JournalSettings => {
+                            self.settings_ui.show_journal(ui.ctx());
+                            self.page = Page::Settings;
+                        }
                         pages::dashboard::Action::VoiceSettings => {
                             self.settings_ui.show_voice(ui.ctx());
                             self.page = Page::Settings;
