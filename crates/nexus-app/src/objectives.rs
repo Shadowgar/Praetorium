@@ -1,10 +1,14 @@
 //! Commander objectives, bounded contextual memory and deterministic progress.
 mod ask;
 pub(crate) mod assessment;
+pub(crate) mod evidence;
 pub(crate) mod goal;
+mod goal_work;
+pub(crate) mod comparison;
 mod guidance;
 pub(crate) mod mission;
 pub(crate) mod opportunities;
+pub(crate) mod valuation;
 pub(crate) mod executive;
 pub(crate) mod plan;
 pub(crate) mod retrieval;
@@ -12,6 +16,8 @@ mod service;
 mod store;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::{reopen_pending, reopen_engineering, reopen_checklist};
 
 pub use ask::{AskMemory, ObjectiveOffer, PROPOSE, RETRIEVE};
 pub use service::ObjectiveService;
@@ -28,7 +34,7 @@ pub fn storage_cli(args: &[std::ffi::OsString]) -> Option<i32> {
     }
     let result = (|| {
         let [flag, operation, path] = args else {
-            return Err("Use --objective-storage <migrate|recover|export|rollback-original|rollback-latest|initialize-v3|migrate-v3|recover-v3|rollback-v3|restore-v3> <absolute-profile-directory>.".into());
+            return Err("Use --objective-storage <migrate|recover|export|rollback-original|rollback-latest|initialize-v3|migrate-v3|recover-v3|rollback-v3|restore-v3|prepare-alpha35|prepare-alpha36> <absolute-profile-directory>.".into());
         };
         if flag != "--objective-storage" {
             return Err("Run the objective storage command on its own.".into());
@@ -43,6 +49,8 @@ pub fn storage_cli(args: &[std::ffi::OsString]) -> Option<i32> {
             Some("migrate-v3") => StorageAction::MigrateV3,
             Some("recover-v3") => StorageAction::RecoverV3,
             Some("rollback-v3") => StorageAction::RollbackV3,
+            Some("prepare-alpha36") => StorageAction::PrepareAlpha36,
+            Some("prepare-alpha35") => StorageAction::PrepareAlpha35,
             Some("restore-v3") => StorageAction::RestoreV3,
             _ => return Err("Unknown objective storage command.".into()),
         };
@@ -265,7 +273,7 @@ pub fn evaluate(criterion: &Criterion, game: &GameState) -> Option<Progress> {
             )
         }
         Criterion::Destination(place) => {
-            if !game.journal_arrival_in_session {
+            if !game.journal_arrival_in_session || game.location.hyperspace || game.game_closed {
                 return None;
             }
             let arrived = u64::from(place.eq_ignore_ascii_case(&game.location.system));
@@ -290,6 +298,8 @@ pub struct Step {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Draft {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) fitting: Option<crate::refit::Order>,
     pub title: String,
     pub description: String,
     pub constraints: String,
@@ -300,6 +310,7 @@ pub struct Draft {
 impl Default for Draft {
     fn default() -> Self {
         Self {
+            fitting: None,
             title: String::new(),
             description: String::new(),
             constraints: String::new(),
@@ -372,6 +383,10 @@ impl Draft {
     }
 
     pub fn validate(&self) -> Outcome<()> {
+        if self.constraints.starts_with(crate::refit::PREFIX)
+            || self.fitting.as_ref().is_some_and(|order| !order.valid(self)) {
+            return Err("The outfitting requirements changed. Request a fresh comparison.".into());
+        }
         validate_text(&self.title, MAX_TITLE, true)?;
         validate_text(&self.description, MAX_TEXT, false)?;
         validate_text(&self.constraints, MAX_TEXT, false)?;
@@ -518,8 +533,13 @@ pub struct ProposalDecision {
     pub accepted_objective: Option<Id>,
 }
 
+mod pending;
+pub(crate) use pending::{PendingPlan, PlanEvidence};
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Memory {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pending_plan: Option<Box<PendingPlan>>,
     pub active: Option<Id>,
     pub objectives: Vec<Objective>,
     pub notes: Vec<Note>,
@@ -535,6 +555,8 @@ pub struct Memory {
 
 #[derive(Clone, Debug)]
 pub enum Command {
+    StagePlan(Box<PendingPlan>),
+    ResolvePlan { expected: Box<PendingPlan>, accept: bool },
     Create(Draft),
     CreateActive(Draft),
     Edit(Id, Draft),
@@ -550,12 +572,16 @@ pub enum Command {
     ResetNotesAndHistory,
     ResetScope,
     AcceptMission(Id, mission::Choice),
+    ApproveIncomeTrip { draft: Draft, choice: mission::Choice },
     ReplaceMission(Id, u8, mission::Choice),
     AbandonMission(Id),
 }
 
 impl Memory {
     fn validate(&self) -> Outcome<()> {
+        if let Some(plan) = &self.pending_plan {
+            plan.validate()?;
+        }
         use std::collections::HashSet;
         let mut ids = HashSet::new();
         let mut register = |id| id != 0 && id <= self.last_id && ids.insert(id);
@@ -610,7 +636,11 @@ impl Memory {
         Ok(self.last_id)
     }
 
-    fn create(&mut self, at: Timestamp, draft: Draft, author: Author) -> Outcome<Id> {
+    fn create(&mut self, at: Timestamp, mut draft: Draft, author: Author) -> Outcome<Id> {
+        if let Some(fit)=draft.fitting.as_mut() {
+            fit.since=at.0;
+            for step in &mut draft.steps {step.done=false;}
+        }
         draft.validate()?;
         if self.objectives.len() == MAX_OBJECTIVES {
             return Err(format!(
@@ -643,6 +673,25 @@ impl Memory {
 
     fn apply(&mut self, command: Command, at: Timestamp) -> Outcome<()> {
         match command {
+            Command::StagePlan(plan) => {
+                plan.validate()?;
+                self.pending_plan = Some(plan);
+            }
+            Command::ResolvePlan { expected, accept } => {
+                if self.pending_plan.as_ref() != Some(&expected) {
+                    return Err("Pending proposal changed. Review it again.".into());
+                }
+                if accept && expected.trip.is_some() {
+                    return Err("Refresh and review the mission evidence first.".into());
+                }
+                let draft = expected.offer.draft;
+                if !expected.native {
+                    self.apply(Command::DecideProposal { draft, accept }, at)?;
+                } else if accept {
+                    self.apply(Command::CreateActive(draft), at)?;
+                }
+                self.pending_plan = None;
+            }
             Command::Create(draft) => {
                 self.create(at, draft, Author::Commander)?;
             }
@@ -653,6 +702,9 @@ impl Memory {
             Command::Edit(id, draft) => {
                 draft.validate()?;
                 let objective = self.objective_mut(id)?;
+                if objective.draft.fitting.is_some() || draft.fitting.is_some() {
+                    return Err("Review a new fit before changing an approved loadout.".into());
+                }
                 if objective.draft.criterion != draft.criterion
                     && objective.status != Status::Running
                 {
@@ -666,6 +718,7 @@ impl Memory {
             }
             Command::SetStepDone(id, index, done) => {
                 let objective = self.objective_mut(id)?;
+                if objective.draft.fitting.is_some(){return Err("Fitting progress requires journal evidence.".into());}
                 let step = objective
                     .draft
                     .steps
@@ -679,6 +732,10 @@ impl Memory {
             Command::Select(id) => self.select(id, at)?,
             Command::SetStatus(id, status) => {
                 let objective = self.objective_mut(id)?;
+                if status==Status::Completed && objective.draft.fitting.is_some()
+                    && !objective.draft.steps.iter().all(|s|s.done) {
+                    return Err("The approved loadout still needs journal confirmation.".into());
+                }
                 if objective.status == Status::Completed {
                     return Err("This objective is already completed.".into());
                 }
@@ -690,7 +747,7 @@ impl Memory {
             }
             Command::Report(id, value) => {
                 let objective = self.objective_mut(id)?;
-                if !matches!(objective.draft.criterion, Criterion::Manual(_))
+                if objective.draft.fitting.is_some() || !matches!(objective.draft.criterion, Criterion::Manual(_))
                     || objective.status != Status::Running
                 {
                     return Err("Manual progress requires a running manual objective.".into());
@@ -759,7 +816,7 @@ impl Memory {
                     ..Self::default()
                 }
             }
-            Command::AcceptMission(..) | Command::ReplaceMission(..) | Command::AbandonMission(_) => {
+            Command::ApproveIncomeTrip { .. } | Command::AcceptMission(..) | Command::ReplaceMission(..) | Command::AbandonMission(_) => {
                 return Err("Accepted missions require explicitly enabled V3 objective storage.".into());
             }
         }
@@ -769,6 +826,12 @@ impl Memory {
     fn observe(&mut self, at: Timestamp, game: &GameState) -> bool {
         let mut changed = false;
         for objective in &mut self.objectives {
+            if let Some(order)=objective.draft.fitting.as_mut() {
+                if objective.status==Status::Running {
+                    changed |= order.observe(&mut objective.draft.steps,game);
+                }
+                continue;
+            }
             if objective.status == Status::Running
                 && let Some(progress) = evaluate(&objective.draft.criterion, game)
             {
@@ -779,4 +842,9 @@ impl Memory {
         }
         changed
     }
+}
+
+#[cfg(test)]
+impl Memory {
+    pub(crate) fn enable_fixture_missions(&mut self) { self.mission_storage = true; }
 }

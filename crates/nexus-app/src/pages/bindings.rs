@@ -31,6 +31,7 @@ pub struct BindsUi {
     pub filter: String,
     pub context: Option<Context>,
     pub only_problems: bool,
+    show_unbound: bool,
     pub last_export: Option<String>,
     /// A preset the game uses wasn't found, and neither was the game folder (built-in presets).
     needs_game_folder: bool,
@@ -50,6 +51,7 @@ impl BindsUi {
             load_presets(dir, &builtin, &mut needs_game_folder)
         })();
         self.needs_game_folder = needs_game_folder;
+        self.last_export = None;
         self.loaded = Some(result);
     }
 }
@@ -242,7 +244,13 @@ fn contents(ui: &mut Ui, st: &mut BindsUi, data_dir: &std::path::Path, game_dir:
             }
         });
     }
-    widgets::section(ui, if loaded.fallback.is_some() || loaded.dir.start_preset.is_none() { "Fallback preset · bound actions" } else { "Bound actions" });
+    let fallback = loaded.fallback.is_some() || loaded.dir.start_preset.is_none();
+    widgets::section(ui, match (fallback, st.show_unbound) {
+        (true, true) => "Fallback preset · unbound actions",
+        (true, false) => "Fallback preset · bound actions",
+        (false, true) => "Unbound actions",
+        (false, false) => "Bound actions",
+    });
     widgets::footnote(ui, &loaded.dir.dir.display().to_string());
     ui.horizontal_wrapped(|ui| {
         crate::widgets::search_field(ui, &mut st.filter, "Search actions or keys", ui.available_width().min(280.0));
@@ -254,26 +262,52 @@ fn contents(ui: &mut Ui, st: &mut BindsUi, data_dir: &std::path::Path, game_dir:
                     ui.selectable_value(&mut st.context, Some(c), c.label());
                 }
             });
-        crate::widgets::toggle(ui, &mut st.only_problems, "Only conflicts");
+        if crate::widgets::toggle(ui, &mut st.only_problems, "Only conflicts").changed() && st.only_problems {
+            st.show_unbound = false;
+        }
+        if crate::widgets::toggle(ui, &mut st.show_unbound, "Unbound only").changed() && st.show_unbound {
+            st.only_problems = false;
+        }
+        if (!st.filter.is_empty() || st.context.is_some() || st.only_problems || st.show_unbound)
+            && ui.button("Reset filters").clicked()
+        {
+            st.filter.clear();
+            st.context = None;
+            st.only_problems = false;
+            st.show_unbound = false;
+        }
     });
-    let f = st.filter.to_ascii_lowercase();
+    let f = st.filter.trim().to_lowercase();
+    if st.show_unbound {
+        widgets::footnote(ui, "Explicitly unbound in this preset. Commands absent from the file are not counted.");
+    }
     let rows: Vec<_> = loaded
         .bindings
         .actions
         .iter()
-        .filter(|a| a.is_bound())
+        .filter(|a| a.is_bound() != st.show_unbound)
         .map(|a| (a, a.info()))
         .filter(|(_, i)| !i.legacy)
         .filter(|(_, i)| st.context.is_none_or(|c| i.context == c))
         .filter(|(a, _)| !st.only_problems || a.inputs().any(|(slot, _)| r.is_conflicted(&a.action, slot)))
         .filter(|(a, i)| {
             f.is_empty()
-                || i.name.to_ascii_lowercase().contains(&f)
-                || a.inputs().any(|(_, inp)| inp.display().to_ascii_lowercase().contains(&f))
+                || i.name.to_lowercase().contains(&f)
+                || a.action.to_lowercase().contains(&f)
+                || a.inputs().any(|(_, inp)| {
+                    inp.display().to_lowercase().contains(&f)
+                        || inp.device.to_lowercase().contains(&f)
+                        || inp.key.to_lowercase().contains(&f)
+                        || nexus_binds::device_name(&inp.device).to_lowercase().contains(&f)
+                        || inp.modifiers.iter().any(|(device, key)| {
+                            device.to_lowercase().contains(&f) || key.to_lowercase().contains(&f)
+                        })
+                })
         })
         .collect();
     if rows.is_empty() {
-        widgets::footnote(ui, "No bound actions match these filters.");
+        widgets::footnote(ui, if st.show_unbound { "No unbound actions match these filters." }
+            else { "No bound actions match these filters." });
         return changed;
     }
     let unit = if rows.len() == 1 { "action" } else { "actions" };
@@ -304,11 +338,13 @@ fn contents(ui: &mut Ui, st: &mut BindsUi, data_dir: &std::path::Path, game_dir:
                     ui.label(RichText::new(info.category.label()).color(pal::dim()));
                 });
                 row.col(|ui| {
-                    ui.label(RichText::new(info.name.as_ref()).color(pal::text()));
+                    ui.label(RichText::new(info.name.as_ref()).color(pal::text())).on_hover_text(&a.action);
                 });
                 for slot in [Slot::Primary, Slot::Secondary] {
                     row.col(|ui| {
-                        if let Some(inp) = a.input(slot) {
+                        if !a.is_bound() && slot == Slot::Primary {
+                            ui.label(RichText::new("Unbound").color(pal::dim()));
+                        } else if let Some(inp) = a.input(slot) {
                             let bad = r.is_conflicted(&a.action, slot);
                             ui.label(RichText::new(qualified(inp.display(), bad)).font(display(13.0)).color(if bad { pal::bad() } else { pal::accent_soft() }));
                         }
@@ -348,6 +384,7 @@ mod tests {
         let start = root.join("StartPreset.4.start");
         std::fs::write(&start, "Custom").unwrap();
         let mut xml = String::from(r#"<Root PresetName="Custom"><YawAxisRaw><Binding Device="SaitekX52Pro" Key="Joy_RZAxis"/><Inverted Value="1"/></YawAxisRaw>
+            <RollAxisRaw><Binding Device="{NoDevice}" Key=""/></RollAxisRaw>
             <YawLeftButton><Primary Device="Keyboard" Key="Key_A"/></YawLeftButton>
             <YawRightButton><Primary Device="Keyboard" Key="Key_A"/></YawRightButton>"#);
         for i in 0..1000 {
@@ -380,12 +417,22 @@ mod tests {
         screen.click("Only conflicts", &mut draw);
         assert!(st.only_problems);
         screen.rect("2 actions ·");
-        st.only_problems = false;
+        let mut draw = |ui: &mut Ui| { show(ui, &mut st, &root, &mut None); };
+        screen.click("Unbound only", &mut draw);
+        screen.rect("Roll Axis");
+        screen.rect("1 action ·");
+        screen.click("Reset filters", &mut draw);
+        assert!(!st.only_problems && !st.show_unbound);
         st.filter = "no-such-key".into();
         st.context = Some(Context::Ship);
         let mut draw = |ui: &mut Ui| { show(ui, &mut st, &root, &mut None); };
         screen.settle(&mut draw);
         screen.rect("No bound actions");
+        for query in ["  YawAxisRaw ", "Joy_RZAxis", "SaitekX52Pro"] {
+            st.filter = query.into();
+            screen.settle(|ui| { show(ui, &mut st, &root, &mut None); });
+            screen.rect("1 action ·");
+        }
         st.filter = "yaw axis".into();
         let mut draw = |ui: &mut Ui| { show(ui, &mut st, &root, &mut None); };
         screen.settle(&mut draw);

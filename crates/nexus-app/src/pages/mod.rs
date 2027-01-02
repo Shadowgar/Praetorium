@@ -111,7 +111,7 @@ impl Page {
             Page::Carrier => icon::ANCHOR,
             Page::Engineering => icon::WRENCH,
             Page::Fleet => icon::ROCKET,
-            Page::Missions => icon::TARGET,
+            Page::Missions => icon::CLIPBOARD_TEXT,
             Page::Combat => icon::CROSSHAIR,
             Page::Bgs => icon::SCALES,
             Page::Logbook => icon::BOOK_OPEN,

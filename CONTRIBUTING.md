@@ -1,5 +1,7 @@
 # Contributing to Praetorium
 
+Every operational feature requires an [AI integration assessment and acceptance cases](docs/AI-INTEGRATION.md), including shared service access, authorization, evidence parity and failure behavior.
+
 This page is for anyone who wants to build Praetorium from the source, report a bug well, or change the code. If you
 just want to use the app, the [README](README.md) and the [user guide](docs/USER_GUIDE.md) are for you.
 

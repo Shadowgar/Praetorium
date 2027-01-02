@@ -20,6 +20,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MiningPrefs {
+    /// Optional local prospect filter. Empty disables the space overlay.
+    pub prospect_target: String,
+    pub minimum_yield: u8,
     /// Deposits the Rhino refined at. The journal records no positions, so they're taken live and kept here.
     pub deposits: Vec<Deposit>,
     /// The commander's notes on mining locations.
@@ -199,6 +202,8 @@ pub enum Tab {
 pub struct MiningUi {
     pub tab: Tab,
     pub find: WhereUi,
+    resource: Option<String>,
+    ring: Option<(egui::Id, u64, String, String, String)>,
 }
 
 impl MiningUi {
@@ -207,7 +212,74 @@ impl MiningUi {
     pub fn new(tab: Option<&str>, autorun: bool) -> Self {
         let find = WhereUi::new(tab, autorun);
         let tab = if tab.is_some_and(|t| matches!(t, "where" | "where-route") || t.starts_with("where:")) { Tab::Where } else { Tab::Sites };
-        MiningUi { tab, find }
+        MiningUi { tab, find, resource: None, ring: None }
+    }
+
+    pub(crate) fn inspect_resource(&mut self, symbol: String) {
+        self.tab = Tab::Sites;
+        self.ring = None;
+        self.resource = Some(symbol);
+    }
+
+    fn scope(gs: &GameState) -> egui::Id {
+        egui::Id::new((&gs.cmdr.fid, &gs.cmdr.name, gs.session.start.0))
+    }
+
+    pub(crate) fn inspect_ring(&mut self, gs: &GameState, address: u64, system: String, ring: String, commodity: String) {
+        self.tab = Tab::Sites;
+        self.resource = None;
+        self.ring = Some((Self::scope(gs), address, system, ring, commodity));
+    }
+
+    fn ring_review(&mut self, ui: &mut Ui, gs: &GameState) -> Option<MapAction> {
+        let (scope, address, system, name, commodity) = self.ring.as_ref()?;
+        if *scope != Self::scope(gs) {
+            self.ring = None;
+            return None;
+        }
+        let mut action = None;
+        let mut clear = false;
+        card(ui, "Selected mining candidate", |ui| {
+            ui.strong(format!("{system} · {name} · {commodity}"));
+            let ring = gs.exploration.systems.get(address).filter(|s| s.name.eq_ignore_ascii_case(system))
+                .and_then(|s| s.bodies.values().flat_map(|b| &b.rings).find(|r| r.name.eq_ignore_ascii_case(name)));
+            if let Some(r) = ring {
+                ui.label(format!("{} · {}", r.class.trim_start_matches("eRingClass_"), signal_source(r)));
+                for (label, n) in &r.signals { ui.label(format!("{label} × {n}")); }
+            }
+            ui.small("Review the recorded lead. Signal counts do not confirm current yield or sale demand.");
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Review destination").clicked() { action = Some(MapAction::PlotTo(system.clone())); }
+                clear = ui.button("Clear candidate").clicked();
+            });
+        });
+        if clear { self.ring = None; }
+        action
+    }
+
+    fn prospect_name<'a>(&self, gs: &'a GameState) -> Option<&'a str> {
+        let symbol = self.resource.as_deref()?;
+        let cargo = &gs.inventory.cargo;
+        if cargo.transfer_pending() { return None; }
+        let item = cargo.items.iter().find(|i| i.symbol == symbol && i.count > 0)?;
+        let name = item.name.trim();
+        (!name.is_empty() && !cargo.items.iter().any(|i| i.symbol != symbol && i.name.trim().eq_ignore_ascii_case(name))).then_some(name)
+    }
+
+    fn resource_summary(&self, gs: &GameState) -> Option<String> {
+        let symbol = self.resource.as_deref()?;
+        if gs.inventory.cargo.transfer_pending() { return None; }
+        let mut goods = gs.inventory.cargo.items.iter()
+            .filter(|g| nexus_journal::companion::commodity_symbol(&g.symbol) == symbol);
+        let first = goods.next()?;
+        let count = goods.fold(first.count, |sum, g| sum.saturating_add(g.count));
+        if count <= 0 { return None; }
+        let session = gs.mining.session.as_ref().map(|s| ("Active session", s))
+            .or_else(|| gs.mining.history.last().map(|s| ("Last recorded session", s)));
+        let refined = session.and_then(|(label, s)| {
+            s.by_symbol.get(symbol).map(|n| format!("{label} · {n} t refined"))
+        }).unwrap_or_else(|| "No matching refinement recorded".into());
+        Some(format!("{} ({symbol}) · {count} t in recorded cargo · {refined}", first.name))
     }
 }
 
@@ -228,8 +300,26 @@ pub fn show(
     ui.add_space(GAP);
     match st.tab {
         Tab::Sites => {
+            let mut targeted = false;
+            if let Some(summary) = st.resource_summary(gs) {
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(summary);
+                    if let Some(name) = st.prospect_name(gs)
+                        && ui.button("Use as prospect target").clicked() {
+                        prefs.prospect_target = name.into();
+                        targeted = true;
+                    }
+                    if ui.button("Clear selection").clicked() { st.resource = None; }
+                });
+                ui.small("Refining totals do not establish the origin of held cargo.");
+            } else {
+                st.resource = None;
+            }
+            let now = gs.session.end.unwrap_or_else(Timestamp::now);
+            let ring = st.ring_review(ui, gs);
+            let contract = contracts::panel(ui, gs, st, now);
             let (changed, action) = sessions_and_sites(ui, gs, prefs);
-            (changed, action, None)
+            (changed || targeted, ring.or(contract).or(action), None)
         }
         Tab::Where => match where_to_mine::show(ui, gs, &mut st.find, spansh, rt, route_end) {
             Some(where_to_mine::Action::PlotTo(s)) => (false, Some(MapAction::PlotTo(s)), None),
@@ -243,8 +333,11 @@ pub fn show(
 fn sessions_and_sites(ui: &mut Ui, gs: &GameState, prefs: &mut MiningPrefs) -> (bool, Option<MapAction>) {
     let mut changed = false;
     let mut action = None;
+    changed |= prospect_panel(ui, gs, prefs);
     match &gs.mining.session {
-        Some(s) => session(ui, gs, s, true),
+        Some(s) => {
+            session(ui, gs, s, true);
+        }
         None => empty(
             ui,
             icon::DIAMONDS_FOUR,
@@ -252,6 +345,8 @@ fn sessions_and_sites(ui: &mut Ui, gs: &GameState, prefs: &mut MiningPrefs) -> (
             "Fire a prospector limpet, or refine with the Rhino on a planet, and a live session starts: tonnes/hour, prospect quality, motherlodes.",
         ),
     }
+
+    local_rings(ui, gs, &prefs.prospect_target);
     if let Some(v) = radar_view(gs, prefs) {
         ui.add_space(10.0);
         changed |= card_tinted(ui, icon::CROSSHAIR, "Surface radar", pal::accent(), |ui| surface_radar(ui, &v, prefs));
@@ -259,6 +354,9 @@ fn sessions_and_sites(ui: &mut Ui, gs: &GameState, prefs: &mut MiningPrefs) -> (
         // Before the first deposit: how to place the rigs.
         ui.add_space(10.0);
         card_tinted(ui, icon::CROSSHAIR, "Placing rigs", pal::accent(), |ui| rig_guide(ui, false));
+    }
+    if in_rhino(gs) {
+        rigs::panel(ui, gs, Timestamp::now());
     }
     if !gs.mining.sites.is_empty() {
         widgets::section(ui, "Surface Mining Sites");
@@ -274,6 +372,80 @@ fn sessions_and_sites(ui: &mut Ui, gs: &GameState, prefs: &mut MiningPrefs) -> (
     (changed, action)
 }
 
+pub(super) fn signal_source(r: &nexus_model::exploration::RingInfo) -> &'static str {
+    match r.observation {
+        Some((_, true)) => "DSS signals",
+        Some((_, false)) => "FSS signals",
+        None => "Signals · source unknown",
+    }
+}
+
+fn local_rings(ui: &mut Ui, gs: &GameState, target: &str) {
+    let Some(origin) = crate::station::departure(gs) else { return };
+    let loc = &gs.location;
+    let Some(sys) = gs.exploration.systems.get(&loc.system_address).filter(|s| {
+        s.address != 0 && s.address == loc.system_address && s.name.eq_ignore_ascii_case(origin)
+    }) else { return };
+    let mut rows: Vec<_> = sys.bodies.values().filter(|b| b.has_scan)
+        .flat_map(|b| b.rings.iter().filter(|r| r.name.ends_with(" Ring")).map(move |r| (b, r))).collect();
+    if rows.is_empty() { return; }
+    let matches = |r: &nexus_model::exploration::RingInfo| !target.is_empty() && r.signals.iter()
+        .any(|(label,n)| *n > 0 && label.eq_ignore_ascii_case(target));
+    rows.sort_by_key(|(_,r)| (!matches(r), std::cmp::Reverse(r.observation), &r.name));
+    ui.collapsing(format!("Recorded rings in {origin} · {}", rows.len()), |ui| {
+        ui.small("Matching signal names appear first. Counts cannot confirm overlap, a resource extraction site or a mining method.");
+        for (body, ring) in rows {
+            ui.separator();
+            ui.strong(&ring.name);
+            let class = ring.class.trim_start_matches("eRingClass_");
+            ui.label(format!("{} · {} · scan {}", if class.is_empty() { "Class unknown" } else { class },
+                body.reserve_level.as_deref().unwrap_or("Reserves unknown").trim_end_matches("Resources"),
+                body.scanned.to_local_string("%d %b %Y")));
+            if let Some((at,_)) = ring.observation {
+                let scope = if at < loc.last_arrival { "earlier visit" } else { "this visit" };
+                ui.label(format!("{} · {scope} · {}", signal_source(ring), at.to_local_string("%d %b %Y %H:%M")));
+            }
+            let mut any = false;
+            for (label, n) in ring.signals.iter().filter(|(label,n)| *n > 0 && !label.trim().is_empty()) {
+                any = true;
+                let text = format!("{label} × {n}");
+                if label.eq_ignore_ascii_case(target) { ui.colored_label(pal::gold(), text); } else { ui.label(text); }
+            }
+            if !any { ui.small("Ring recorded · no confirmed mineral signals"); }
+        }
+    });
+}
+
+#[test]
+fn local_ring_panel_separates_historical_signals_and_current_visit() {
+    use nexus_model::exploration::RingInfo;
+    let mut gs = GameState::default();
+    gs.location.system_address = 42;
+    gs.location.system = "Alpha".into();
+    gs.location.last_arrival = Timestamp(30);
+    gs.journal_arrival_in_session = true;
+    let body = gs.exploration.system_mut(42, "Alpha", Timestamp(1)).body_mut(1, "Alpha 1");
+    body.has_scan = true;
+    body.rings.push(RingInfo { name: "Alpha 1 A Ring".into(), observation: Some((Timestamp(12), true)),
+        signals: vec![("Gold".into(), 2)], ..Default::default() });
+    let mut screen = crate::interaction::Screen::new(490., 540.);
+    let mut draw = |ui: &mut Ui| local_rings(ui, &gs, "Gold");
+    screen.settle(&mut draw);
+    screen.click("Recorded rings in Alpha", &mut draw);
+    screen.settle(&mut draw);
+    screen.rect("DSS signals · earlier visit");
+    screen.rect("Gold × 2");
+    gs.location.hyperspace = true;
+    screen.settle(|ui| local_rings(ui, &gs, "Gold"));
+    assert!(screen.find("Recorded rings in Alpha").is_none());
+}
+
+mod rigs;
+mod contracts;
+mod prospect;
+use prospect::prospect_panel;
+pub(crate) use prospect::{current_ring, prospect_advice};
+
 fn session(ui: &mut Ui, gs: &GameState, s: &MiningSession, live: bool) {
     let title = format!("{}{}", if live { "Live session — " } else { "" }, s.body.clone().unwrap_or_else(|| s.system.clone()));
     card(ui, &title, |ui| {
@@ -284,10 +456,31 @@ fn session(ui: &mut Ui, gs: &GameState, s: &MiningSession, live: bool) {
                 r.on_hover_text(NOT_NAMED);
             }
         }
+        let hull = s
+            .ship_id
+            .map_or_else(|| "Ship unverified".into(), |id| gs.fleet.ships.get(&id).map_or_else(|| format!("Ship #{id}"), |ship| ship.display_name()));
+        ui.label(format!(
+            "{hull} · {}",
+            if s.surface {
+                "Surface"
+            } else if s.cracked > 0 {
+                "Cracking observed"
+            } else {
+                "Ring mining"
+            }
+        ));
         let (h, m, l) = s.content_counts();
         let metrics = [
             ("refined", format!("{} t", s.total_refined()), pal::accent()),
-            ("per hour", format!("{:.1} t", s.tons_per_hour()), pal::good()),
+            (
+                "per hour",
+                if s.last_activity > s.start {
+                    format!("{:.1} t", s.tons_per_hour())
+                } else {
+                    "Unknown".into()
+                },
+                pal::good(),
+            ),
             ("duration", duration(s.duration_secs()), pal::text()),
             ("prospected", s.prospected.to_string(), pal::text()),
             ("high / med / low", format!("{h} / {m} / {l}"), pal::cyan()),
@@ -323,10 +516,15 @@ fn session(ui: &mut Ui, gs: &GameState, s: &MiningSession, live: bool) {
                     }
                 });
             }
-            let mut best: Vec<_> = s.best_proportion.iter().collect();
-            best.sort_by(|a, b| b.1.total_cmp(a.1));
-            for (m, p) in best.iter().take(6) {
-                ui.label(RichText::new(format!("Best {m}: {p:.1}%")).color(pal::dim()));
+            if !s.best_proportion.is_empty() {
+                ui.collapsing("Session mineral statistics", |ui| {
+                    for m in s.best_proportion.keys() {
+                        let stats = prospect::distribution(s, m, 0);
+                        if let Some(summary) = stats.summary(m) {
+                            ui.label(RichText::new(summary).color(pal::dim()));
+                        }
+                    }
+                });
             }
         });
     });
@@ -345,6 +543,44 @@ fn site_title(site: &SurfaceSite) -> String {
 }
 
 /// The planetary mining locations the Rhino worked, newest first. True when `prefs` changed.
+fn site_distance(gs: &GameState, site: &SurfaceSite) -> Option<f64> {
+    let origin = crate::station::departure_pos(gs)?;
+    if site.key.system_address == 0 || site.system.trim().is_empty() { return None; }
+    if site.key.system_address == gs.location.system_address {
+        return site.system.eq_ignore_ascii_case(&gs.location.system).then_some(0.);
+    }
+    let system = gs.exploration.systems.get(&site.key.system_address)?;
+    if !system.name.eq_ignore_ascii_case(&site.system) || system.address != site.key.system_address { return None; }
+    let ly = nexus_model::location::distance(origin, system.star_pos?);
+    ly.is_finite().then_some(ly)
+}
+
+fn site_output(site: &SurfaceSite, filter: Option<&str>) -> u64 {
+    site.refined.iter().filter(|(name, _)| filter.is_none_or(|wanted| name.as_str() == wanted))
+        .map(|(_, n)| u64::from(*n)).sum()
+}
+
+#[test]
+fn site_comparison_requires_confirmed_origin_and_selected_commodity() {
+    let mut gs = GameState::default();
+    let mut site = SurfaceSite::default();
+    site.key.system_address = 42;
+    site.system = "B".into();
+    site.refined.insert("Gold".into(), 4);
+    site.refined.insert("Silver".into(), 9);
+    assert_eq!(site_output(&site, Some("Gold")), 4);
+    assert_eq!(site_output(&site, None), 13);
+    gs.location.system = "A".into();
+    gs.location.system_address = 1;
+    gs.location.star_pos = Some([0.;3]);
+    gs.exploration.enter_system(42, "B", Some([3.,4.,0.]), Timestamp(10));
+    assert_eq!(site_distance(&gs, &site), None);
+    gs.journal_arrival_in_session = true;
+    assert_eq!(site_distance(&gs, &site), Some(5.));
+    site.system = "C".into();
+    assert_eq!(site_distance(&gs, &site), None);
+}
+
 fn sites(ui: &mut Ui, gs: &GameState, prefs: &mut MiningPrefs, action: &mut Option<MapAction>) -> bool {
     let mut changed = false;
     let mut list: Vec<&SurfaceSite> = gs.mining.sites.values().collect();
@@ -370,12 +606,33 @@ fn sites(ui: &mut Ui, gs: &GameState, prefs: &mut MiningPrefs, action: &mut Opti
             });
             ui.add_space(8.0);
         }
+        let order_id = ui.id().with("surface-site-order");
+        let mut order = ui.data(|d| d.get_temp::<u8>(order_id)).unwrap_or_default();
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Order by");
+            ui.selectable_value(&mut order, 0, "Last visit");
+            ui.selectable_value(&mut order, 1, "Tonnes refined");
+            ui.selectable_value(&mut order, 2, "Nearest system");
+        });
+        ui.data_mut(|d| d.insert_temp(order_id, order));
+        match order {
+            1 => list.sort_by_cached_key(|s| std::cmp::Reverse(site_output(s, filter.as_deref()))),
+            2 => list.sort_by_cached_key(|s| site_distance(gs, s).unwrap_or(f64::INFINITY).to_bits()),
+            _ => {}
+        }
+        ui.small("Recorded output includes by-products. Straight-line distances exclude route restrictions and travel within a system.");
         let shown = list.iter().filter(|s| filter.as_ref().is_none_or(|c| s.refined.contains_key(c)));
         for (i, site) in shown.enumerate() {
             if i > 0 {
                 ui.separator();
             }
-            changed |= site_row(ui, gs, site, prefs, action);
+            ui.push_id(site.key, |ui| {
+                let distance = site_distance(gs, site).map_or_else(|| "Distance unknown".into(), |ly| format!("{ly:.1} ly"));
+                let deposits = prefs.deposits.iter().filter(|d| d.key() == site.key).count();
+                ui.label(format!("{distance} · {} t {} · {deposits} saved deposits",
+                    site_output(site, filter.as_deref()), filter.as_deref().unwrap_or("total")));
+                changed |= site_row(ui, gs, site, prefs, action);
+            });
         }
         footnote(
             ui,
@@ -396,7 +653,7 @@ fn site_row(ui: &mut Ui, gs: &GameState, site: &SurfaceSite, prefs: &mut MiningP
             title.on_hover_text(NOT_NAMED);
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if widgets::icon_button(ui, icon::PATH, "Plot a route there").clicked() {
+            if !site.system.trim().is_empty() && widgets::icon_button(ui, icon::PATH, "Plot a route there").clicked() {
                 *action = Some(MapAction::PlotTo(site.system.clone()));
             }
             if widgets::icon_button(ui, icon::COPY, "Copy the system name").clicked() {
@@ -503,14 +760,12 @@ pub(crate) enum MarkKind {
 
 /// None away from a body, or on a body with nothing to show.
 pub fn radar_view(gs: &GameState, prefs: &MiningPrefs) -> Option<RadarView> {
-    let st = gs.status.as_ref()?;
+    let st = gs.surface_status()?;
+    let heading = st.heading.filter(|h| (0.0..=360.0).contains(h))?;
     let me = st.lat_lon()?;
-    let radius_m = st.planet_radius.filter(|r| *r > 0.0)?;
+    let radius_m = st.planet_radius?;
     let loc = &gs.location;
     let body_id = loc.body_id?;
-    if let (Some(a), Some(b)) = (&st.body_name, &loc.body) && a != b {
-        return None;
-    }
     let on_body = |k: SiteKey| k.system_address == loc.system_address && k.body_id == body_id;
     let at_location = |n: Option<u32>| n.map(|n| format!(" (mining location {n})")).unwrap_or_default();
     let mark = |kind: MarkKind, pos: (f64, f64), tag: String, label: String, location: Option<u32>| Mark {
@@ -540,7 +795,7 @@ pub fn radar_view(gs: &GameState, prefs: &MiningPrefs) -> Option<RadarView> {
             marks.push(mark(MarkKind::Landing, p, "Landed".into(), format!("Where your ship landed last time{}", at_location(site.key.location)), site.key.location));
         }
     }
-    (!marks.is_empty()).then(|| RadarView { heading: st.heading.unwrap_or(0.0), marks })
+    (!marks.is_empty()).then(|| RadarView { heading, marks })
 }
 
 /// How far the surface radar reaches and where a mark sits on it, for the Mining page and the overlay's dial alike.
@@ -980,6 +1235,24 @@ mod tests {
     }
 
     #[test]
+    fn resource_handoff_separates_equal_labels_and_cleared_cargo() {
+        let mut gs = GameState::default();
+        let mut ui = MiningUi::default();
+        for (symbol, count) in [("gold", 2), ("silver", 3), ("silver", 1)] {
+            gs.inventory.cargo.items.push(nexus_model::inventory::CargoEntry {
+                symbol: symbol.into(), name: "Same".into(), count, ..Default::default()
+            });
+        }
+        ui.inspect_resource("silver".into());
+        assert!(ui.resource_summary(&gs).unwrap().contains("4 t in recorded cargo"));
+        assert_eq!(ui.prospect_name(&gs),None);
+        gs.inventory.cargo.items[0].name = "Gold".into();
+        assert_eq!(ui.prospect_name(&gs), Some("Same"));
+        gs.inventory.cargo.items.truncate(1);
+        assert!(ui.resource_summary(&gs).is_none());
+    }
+
+    #[test]
     fn deposits_are_saved_once() {
         let mut gs = GameState::default();
         let mut prefs = MiningPrefs::default();
@@ -1130,6 +1403,29 @@ mod tests {
 
     /// The radar is scaled for what's near you; a deposit far away waits at the edge instead of squeezing the rest
     /// together.
+    #[test]
+    fn mining_radar_needs_confirmed_surface_and_heading() {
+        let mut gs = GameState::default();
+        let mut prefs = MiningPrefs::default();
+        prefs.deposits.push(Deposit { system_address: 42, body_id: 7, ..Default::default() });
+        gs.location.system_address = 42;
+        gs.location.body_id = Some(7);
+        gs.location.body = Some("A 7".into());
+        gs.location.last_arrival = Timestamp(10);
+        gs.journal_arrival_in_session = true;
+        for (ts, body, heading, lon, valid) in [
+            (11, Some("A 7"), Some(0.), 1., true),
+            (9, Some("A 7"), Some(0.), 1., false),
+            (11, None, Some(0.), 1., false),
+            (11, Some("A 7"), None, 1., false),
+            (11, Some("A 7"), Some(90.), 181., false),
+        ] {
+            gs.status = Some(nexus_journal::companion::Status { timestamp: Timestamp(ts), body_name: body.map(String::from),
+                latitude: Some(0.), longitude: Some(lon), planet_radius: Some(100000.), heading, ..Default::default() }.into());
+            assert_eq!(radar_view(&gs, &prefs).is_some(), valid);
+        }
+    }
+
     #[test]
     fn the_radar_is_scaled_for_what_is_near_you() {
         let reach = |dists: &[f64]| RadarScale::fit(dists).reach_m.round();

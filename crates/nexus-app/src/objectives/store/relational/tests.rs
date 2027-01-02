@@ -32,6 +32,7 @@ fn draft(title: &str, criterion: Criterion) -> Draft {
         description: "Description\nwith a second line".into(),
         constraints: "Keep the original wording".into(),
         criterion,
+        fitting: None,
         steps: vec![
             Step {
                 text: "Survey".into(),
@@ -70,6 +71,79 @@ fn read(store: &mut RelationalStore, scope: &Scope) -> Snapshot {
     store
         .update(scope, None, Timestamp::ZERO, |_| Ok(false))
         .unwrap()
+}
+
+#[test]
+fn proposal_continuity_relational_restart_and_atomic_resolution() {
+    use crate::objectives::{ObjectiveOffer, PendingPlan, PlanEvidence};
+    let (model, _) = crate::objectives::plan::mapping_fixture();
+    let (fixture, mut store) = database("pending-plan");
+    let owner = primary();
+    let plan = Box::new(PendingPlan {
+        offer: ObjectiveOffer {
+            draft: draft("Proposed", Criterion::Manual(1)),
+        },
+        native: false,
+        explanation: String::new(),
+        trip: None,
+        evidence: PlanEvidence::capture(&model),
+    });
+    let saved = edit(&mut store, &owner, 0, Command::StagePlan(plan.clone()));
+    drop(store);
+    let conn = Connection::open(fixture.db()).unwrap();
+    super::super::migration::verify_format(&conn, VERSION).unwrap();
+    let mut store = RelationalStore::open(conn).unwrap();
+    assert_eq!(
+        read(&mut store, &owner).memory.pending_plan,
+        Some(plan.clone())
+    );
+    assert!(
+        read(&mut store, &scope("F200", "/other"))
+            .memory
+            .pending_plan
+            .is_none()
+    );
+    let mut next = plan.clone();
+    next.offer.draft.title = "Alternative".into();
+    let replaced = edit(
+        &mut store,
+        &owner,
+        saved.revision,
+        Command::StagePlan(next.clone()),
+    );
+    assert!(
+        store
+            .update(
+                &owner,
+                Some((
+                    replaced.revision,
+                    Command::ResolvePlan {
+                        expected: plan,
+                        accept: true
+                    }
+                )),
+                Timestamp(7),
+                |_| Ok(false)
+            )
+            .is_err()
+    );
+    assert_eq!(
+        read(&mut store, &owner).memory.pending_plan,
+        Some(next.clone())
+    );
+    let accepted = edit(
+        &mut store,
+        &owner,
+        replaced.revision,
+        Command::ResolvePlan {
+            expected: next,
+            accept: true,
+        },
+    );
+    assert!(accepted.memory.pending_plan.is_none());
+    assert_eq!(accepted.memory.proposals.len(), 1);
+    assert_eq!(accepted.memory.objectives[0].draft.title, "Alternative");
+    assert!(accepted.memory.active.is_none());
 }
 
 #[test]
@@ -657,4 +731,84 @@ fn create_active_and_checklist_edits_are_scoped_and_revision_checked() {
         Err(Error::Rejected(_))
     ));
     assert_eq!(read(&mut store, &other).revision, 0);
+}
+
+#[test]
+fn approved_fitting_reopens_and_needs_new_ship_and_exact_journal_evidence(){
+    use nexus_model::{GameState,fleet::Ship};
+    let (fixture,mut store)=database("outfitting");
+    let owner=primary();
+    let (draft,line)=crate::refit::fixture_order();
+    let mut raw:serde_json::Value=serde_json::from_str(&line).unwrap();
+    raw["ShipID"]=12.into();
+    raw["Rebuy"]=4_000_000.into();
+    let line=raw.to_string();
+    let accepted=store.update(&owner,Some((0,Command::CreateActive(draft))),Timestamp(20),|_|Ok(false)).unwrap();
+    let id=accepted.memory.active.unwrap();
+    assert!(store.update(&owner,Some((1,Command::SetStepDone(id,0,true))),Timestamp(21),|_|Ok(false)).is_err());
+    assert!(store.update(&owner,Some((1,Command::Report(id,1))),Timestamp(21),|_|Ok(false)).is_err());
+    drop(store);
+    let mut store=RelationalStore::open(Connection::open(fixture.db()).unwrap()).unwrap();
+    assert_eq!(read(&mut store,&owner).memory,accepted.memory);
+    assert!(read(&mut store,&scope("F200",&owner.source)).memory.objectives.is_empty());
+    let mut game=GameState::default();
+    game.fleet.current_ship_id=Some(12);
+    let mut ship=Ship::new(12,"python");
+    ship.loadout_ts=Timestamp(22);
+    ship.loadout_json=Some(line.clone());
+    game.fleet.ships.insert(12,ship);
+    game.history.credit_samples.push((Timestamp(22),180_000_000));
+    game.cmdr.credits=180_000_000;
+    let sync=|store:&mut RelationalStore,game:&GameState|store.update(&owner,None,Timestamp(30),|memory|Ok(memory.observe(Timestamp(30),game))).unwrap();
+    assert_eq!(sync(&mut store,&game).revision,1,"No acquisition evidence");
+    game.fleet.current_mut().unwrap().acquired=Timestamp(21);
+    game.history.credit_observed_at=Timestamp(25);
+    game.purchased_hulls.push((Timestamp(21),12,Some(60_000_000)));
+    let mut partial:serde_json::Value=serde_json::from_str(&line).unwrap();
+    partial["Modules"].as_array_mut().unwrap().retain(|m|!m["Slot"].as_str().unwrap().starts_with("Slot"));
+    game.fleet.current_mut().unwrap().loadout_json=Some(partial.to_string());
+    let a=sync(&mut store,&game);
+    assert!(!a.memory.objectives[0].draft.steps.last().unwrap().done);
+    game.fleet.current_mut().unwrap().loadout_json=Some(line);
+    game.fleet.current_mut().unwrap().loadout_ts=Timestamp(24);
+    for quote in [0, 140_000_000] {
+        game.fleet.current_mut().unwrap().rebuy=quote;
+        raw["Rebuy"]=quote.into();
+        game.fleet.current_mut().unwrap().loadout_json=Some(raw.to_string());
+        let unverified=sync(&mut store,&game);
+        assert!(!unverified.memory.objectives[0].draft.steps.last().unwrap().done);
+    }
+    raw["Rebuy"]=4_000_000.into();
+    game.fleet.current_mut().unwrap().loadout_json=Some(raw.to_string());
+    game.fleet.current_mut().unwrap().rebuy=4_000_000;
+    for amount in [None,Some(100_000_000)] {
+        game.fitting_expenses.push((Timestamp(23),Some(12),amount));
+        assert!(!sync(&mut store,&game).memory.objectives[0].draft.steps.last().unwrap().done);
+        game.fitting_expenses.pop();
+    }
+    game.fleet.current_mut().unwrap().loadout_ts=Timestamp(25);
+    let b=sync(&mut store,&game);
+    assert!(b.memory.objectives[0].draft.steps.iter().all(|s|s.done),"{:?}",b.memory.objectives[0].draft.steps);
+    assert_eq!(sync(&mut store,&game).revision,b.revision);
+    drop(store);
+    let mut store=RelationalStore::open(Connection::open(fixture.db()).unwrap()).unwrap();
+    assert_eq!(read(&mut store,&owner).memory,b.memory);
+    game.fleet.current_ship_id=Some(99);
+    assert!(!sync(&mut store,&game).memory.objectives[0].draft.steps.last().unwrap().done);
+    game.fleet.current_ship_id=Some(12);
+    game.purchased_hulls[0].1=99;
+    assert!(!sync(&mut store,&game).memory.objectives[0].draft.steps.last().unwrap().done);
+    game.purchased_hulls[0].1=12;
+    assert!(sync(&mut store,&game).memory.objectives[0].draft.steps.last().unwrap().done);
+    game.fitting_changed=Timestamp(25);
+    game.awaiting_loadout=true;
+    game.history.credit_observed_at=Timestamp(26);
+    assert!(!sync(&mut store,&game).memory.objectives[0].draft.steps.last().unwrap().done);
+    game.awaiting_loadout=false;
+    game.history.credit_observed_at=Timestamp(25);
+    assert!(!sync(&mut store,&game).memory.objectives[0].draft.steps.last().unwrap().done);
+    game.history.credit_observed_at=Timestamp(26);
+    assert!(sync(&mut store,&game).memory.objectives[0].draft.steps.last().unwrap().done);
+    game.fitting_changed=Timestamp(26);
+    assert!(!sync(&mut store,&game).memory.objectives[0].draft.steps.last().unwrap().done);
 }

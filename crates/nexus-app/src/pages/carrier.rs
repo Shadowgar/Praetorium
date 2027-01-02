@@ -7,6 +7,11 @@ use nexus_model::carrier::{timing, Carrier, CarrierKind, JumpTimer};
 use nexus_model::GameState;
 use std::time::Duration;
 
+mod bulk;
+mod orders;
+mod jobs;
+mod ledger;
+
 /// Where the timings come from, for the timer's tooltip.
 const TIMING_SOURCES: &str = "The departure time comes from the game's journal (CarrierJumpRequest) and already includes any wait for busy servers.\n\nThe 5-minute cooldown after a jump is from Frontier's patch notes when carriers launched (update 1.43, June 2020). The journal doesn't record it, and no later change was found.\n\nThe pre-flight lockdown (3 min 20 s before departure) and the cancel cutoff (10 minutes before) come from the community wiki, not Frontier, so take them as a guide.";
 
@@ -182,6 +187,7 @@ fn scrapped(ui: &mut Ui, c: &Carrier, alone: bool) {
 /// What the Fleet carrier page asks of the Navigation page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CarrierAction {
+    Review(String),
     /// A route for the ship to this system.
     RouteShipTo(String),
     /// Navigation's fleet carrier planner: the carrier's jumps and the nearest Fleet Carrier Administration.
@@ -205,14 +211,41 @@ pub fn show(ui: &mut Ui, gs: &GameState, choice: &mut CarrierKind) -> (bool, Opt
                 "Carrier data appears when the game writes CarrierStats: open the carrier management screen. That goes for your squadron's carrier too.",
             );
         }
-        return (false, None);
+        return (false, jobs::panel(ui, gs, now));
     };
     let changed = carrier_switch(ui, gs, choice, now);
+    let kind = if changed { *choice } else { kind };
     if live.len() > 1 {
+        orders::compare(ui, &live, now);
         ui.add_space(GAP);
     }
     let action = carrier_view(ui, gs, kind, gs.carrier_of(kind));
-    (changed, action)
+    bulk::panel(ui, gs, kind, gs.carrier_of(kind));
+    ledger::panel(ui, gs, kind, gs.carrier_of(kind), now);
+    let job = jobs::panel(ui, gs, now);
+    (changed, action.or(job))
+}
+
+/// A scheduled destination stays separate from the last journal position.
+pub(super) fn route_system(c: &Carrier, now: Timestamp) -> Option<&str> {
+    if c.pending_jump.as_ref().is_some_and(|jump| jump.departure.is_none_or(|t| t <= now)) {
+        return None;
+    }
+    c.system.as_deref().filter(|s| !s.trim().is_empty())
+}
+
+#[test]
+fn departure_retires_the_old_route_until_journal_confirmation() {
+    let mut gs = GameState::default();
+    gs.carrier.system = Some("Alpha".into());
+    gs.carrier.pending_jump = Some(nexus_model::carrier::PendingJump {
+        system: "Beta".into(), departure: Some(Timestamp(20)), ..Default::default()
+    });
+    assert_eq!(route_system(&gs.carrier, Timestamp(19)), Some("Alpha"));
+    assert_eq!(route_system(&gs.carrier, Timestamp(20)), None);
+    gs.carrier.pending_jump.as_mut().unwrap().departure = None;
+    assert_eq!(route_system(&gs.carrier, Timestamp(19)), None);
+    assert_eq!(gs.carrier.system.as_deref(), Some("Alpha"));
 }
 
 fn carrier_view(ui: &mut Ui, gs: &GameState, kind: CarrierKind, c: &Carrier) -> Option<CarrierAction> {
@@ -256,14 +289,17 @@ fn carrier_view(ui: &mut Ui, gs: &GameState, kind: CarrierKind, c: &Carrier) -> 
                 ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-                    if let Some(sys) = &c.system {
-                        let here = c.system_address.map_or(sys.eq_ignore_ascii_case(&gs.location.system), |a| a == gs.location.system_address);
+                    if let Some(sys) = route_system(c, Timestamp::now())
+                        && let Some(origin) = crate::station::departure(gs)
+                    {
+                        let here = sys.eq_ignore_ascii_case(origin)
+                            && c.system_address.is_none_or(|a| a == gs.location.system_address);
                         if !here
                             && crate::widgets::primary_button(ui, &format!("{} Route my ship here", icon::NAVIGATION_ARROW))
                                 .on_hover_text(format!("Navigation plots a route from {} to {sys} for your ship: every jump with the exact plotter, or with Neutron while your ship's loadout isn't known.", gs.location.system))
                                 .clicked()
                         {
-                            action = Some(CarrierAction::RouteShipTo(sys.clone()));
+                            action = Some(CarrierAction::RouteShipTo(sys.to_owned()));
                         }
                     }
                     if crate::widgets::button(ui, &format!("{} Nearest carrier administration", icon::BUILDINGS))
@@ -294,6 +330,9 @@ fn carrier_view(ui: &mut Ui, gs: &GameState, kind: CarrierKind, c: &Carrier) -> 
             card_tinted(ui, icon::GAUGE, "Tritium", pal::cyan(), |ui| {
                 ui.spacing_mut().item_spacing.y = 3.0;
                 ui.label(RichText::new(format!("{} t", c.fuel)).font(display(24.0)).color(pal::cyan()));
+                if c.fuel_updated>c.stats_updated {
+                    note(ui,"Deposit recorded after the last range reading. Refresh Carrier Management before planning jumps.");
+                }
                 if !squadron {
                     bar(ui, c.fuel as f32 / PERSONAL_TANK_T, pal::cyan(), 10.0, None);
                 }
@@ -317,9 +356,19 @@ fn carrier_view(ui: &mut Ui, gs: &GameState, kind: CarrierKind, c: &Carrier) -> 
                 let credits = |v| format!("{} Cr", nexus_data::names::group_digits(v));
                 ui.label(RichText::new(credits(f.carrier_balance)).font(display(24.0)).color(pal::gold()));
                 ui.separator();
+                let stale=c.balance_updated>c.allocation_updated;
+                if stale {
+                    note(ui,"Balance updated by a transfer. Refresh Carrier Management to reconcile available and reserved funds.");
+                }
+                if !c.balance_updated.is_zero() {
+                    note(ui,&format!("Balance observed {} UTC",c.balance_updated.to_iso()));
+                    if !stale && f.reserve_balance.checked_add(f.available_balance)!=Some(f.carrier_balance) {
+                        note(ui,"Available and reserved funds disagree with the balance. Verify the split before committing funds.");
+                    }
+                }
                 let mut balances = vec![
-                    ("Available", credits(f.available_balance), pal::text()),
-                    ("Reserved", credits(f.reserve_balance), pal::text()),
+                    (if stale {"Prior available"}else{"Available"}, credits(f.available_balance), pal::text()),
+                    (if stale {"Prior reserved"}else{"Reserved"}, credits(f.reserve_balance), pal::text()),
                 ];
                 if let Some(p) = f.reserve_percent {
                     balances.push(("Reserve %", format!("{p:.0}%"), pal::dim()));
@@ -388,7 +437,7 @@ fn carrier_view(ui: &mut Ui, gs: &GameState, kind: CarrierKind, c: &Carrier) -> 
                 if c.trade_orders.is_empty() {
                     ui.label(RichText::new(if squadron { "No orders you set." } else { "No orders recorded." }).color(pal::dim()));
                 }
-                for o in c.trade_orders.values() {
+                for (symbol, o) in &c.trade_orders {
                     ui.separator();
                     ui.horizontal_wrapped(|ui| {
                         ui.label(&o.commodity);
@@ -399,6 +448,9 @@ fn carrier_view(ui: &mut Ui, gs: &GameState, kind: CarrierKind, c: &Carrier) -> 
                         }
                         let price = o.price.map(|p| format!("{} Cr", nexus_data::names::group_digits(p))).unwrap_or_else(|| "Price unknown".into());
                         ui.label(RichText::new(price).color(pal::gold()));
+                    });
+                    ui.push_id((&gs.cmdr.fid, &gs.cmdr.name, kind.label(), c.id, symbol, o.updated), |ui| {
+                        orders::announcement(ui, c, o, Timestamp::now());
                     });
                 }
                 if squadron {
@@ -435,6 +487,8 @@ fn carrier_view(ui: &mut Ui, gs: &GameState, kind: CarrierKind, c: &Carrier) -> 
 fn design_02b_03_carrier_switch_and_route() {
     let mut gs = GameState::default();
     gs.carrier.id = Some(1);
+    gs.location.system = "Origin".into();
+    gs.journal_arrival_in_session = true;
     gs.carrier.name = "Atlas".into();
     gs.carrier.system = Some("Gamma".into());
     gs.carrier.stats_updated = Timestamp(1);

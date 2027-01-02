@@ -55,6 +55,9 @@ pub struct ShipModule {
     pub on: bool,
     pub priority: u32,
     pub health: f64,
+    /// Explicit journal values only. Typed defaults cannot establish condition or power.
+    pub recorded_health: Option<f64>,
+    pub recorded_on: Option<bool>,
     pub value: Option<i64>,
     pub engineering: Option<ModuleEngineering>,
 }
@@ -108,6 +111,8 @@ pub enum ShipPlace {
 
 #[derive(Debug, Clone, Default)]
 pub struct Ship {
+    pub acquired: Timestamp,
+    pub nomad_launch: Timestamp,
     pub id: u64,
     /// Lower-case journal symbol (`empire_courier`).
     pub ship_type: String,
@@ -160,6 +165,11 @@ impl Ship {
 
 #[derive(Debug, Clone, Default)]
 pub struct StoredModuleInfo {
+    pub storage_slot: u32,
+    /// Quote applies only at the market where StoredModules was observed.
+    pub quoted_at: u64,
+    pub transfer_cost: Option<u64>,
+    pub transfer_seconds: Option<u64>,
     pub name: String,
     pub name_localised: Option<String>,
     pub system: Option<String>,
@@ -171,9 +181,21 @@ pub struct StoredModuleInfo {
     pub in_transit: bool,
 }
 
+#[derive(Debug, Clone)]
+pub struct ModuleTransfer {
+    pub requested: Timestamp,
+    pub destination: u64,
+    pub expected: Option<Timestamp>,
+    pub available: Option<Timestamp>,
+    pub fee: Option<u64>,
+}
+
 /// Explicit journal evidence for the current ship and session.
 #[derive(Debug, Clone, Default)]
 pub struct ShipMeasurements {
+    /// Most recent paid fuel receipt for this ship, in credits and tonnes.
+    pub refuel: Option<(Timestamp, i64, f64)>,
+    pub pending_craft: Option<(Timestamp, String, u32)>,
     pub since: Timestamp,
     pub fuel_capacity: Option<f64>,
     pub cargo_capacity: Option<u32>,
@@ -182,6 +204,19 @@ pub struct ShipMeasurements {
     pub fuel_current: bool,
     pub(crate) fuel_own_cockpit: bool,
     fuel_at: Timestamp,
+    pub fuel_observed_at: Timestamp,
+}
+
+impl ShipMeasurements {
+    /// Reservoir reports can be independent of a main-tank total.
+    pub fn accepts_reservoir_sample(&self, at: Timestamp) -> bool {
+        at > self.since && at >= self.fuel_at
+    }
+
+    /// Do not overlay a prior vehicle or a sample superseded by a journal event.
+    pub fn accepts_fuel_sample(&self, at: Timestamp) -> bool {
+        at > self.since && (at > self.fuel_at || at == self.fuel_at && self.fuel_current)
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -191,6 +226,8 @@ pub struct Fleet {
     pub ships: BTreeMap<u64, Ship>,
     pub stored_modules: Vec<StoredModuleInfo>,
     pub stored_modules_updated: Timestamp,
+    pub transfers: std::collections::BTreeMap<(String,u32),ModuleTransfer>,
+    pub stored_ships_updated: Timestamp,
     pub fuel_main: f64,
     pub fuel_reservoir: f64,
     /// Where the commander stepped out of the ship they fly, or left it to crew another commander's ship: it stays
@@ -224,6 +261,7 @@ impl Fleet {
         evidence.fuel_current = false;
         if let Some(fuel) = fuel.filter(|fuel| fuel.is_finite() && *fuel >= 0.0) {
             evidence.fuel = Some(fuel);
+            evidence.fuel_observed_at = ts;
             evidence.fuel_current = true;
         }
     }
@@ -248,9 +286,13 @@ impl Fleet {
         }
         // Logged in aboard it.
         self.left_at = None;
-        self.current_ship_id = Some(id);
+        self.select_ship(Some(id),ts);
         self.measurements.fuel_own_cockpit = true;
         let s = self.ships.entry(id).or_insert_with(|| Ship::new(id, ship));
+        if !s.ship_type.eq_ignore_ascii_case(ship) {
+            // A reused slot cannot inherit a former hull's modules or measurements.
+            *s=Ship::new(id,ship);
+        }
         if let Some(n) = &l.ship_name {
             s.name = n.trim().to_string();
         }
@@ -268,13 +310,18 @@ impl Fleet {
         if lower.contains("suit") || lower.contains("taxi") || lower.is_empty() {
             return;
         }
+        if ts<self.measurements.since || self.ships.get(&l.ship_id).is_some_and(|s|ts<s.loadout_ts){return;}
         self.select_ship(Some(l.ship_id), ts);
+        if self.measurements.pending_craft.as_ref().is_some_and(|(at, _, _)| ts >= *at) {
+            self.measurements.pending_craft = None;
+        }
         // The typed Loadout supplies defaults for missing fields. Require explicit values for Dashboard evidence.
         let observed = serde_json::from_str::<serde_json::Value>(raw_line).unwrap_or_default();
         self.measurements.fuel_capacity = observed["FuelCapacity"]["Main"].as_f64().filter(|v| *v >= 0.0);
         self.measurements.cargo_capacity = observed["CargoCapacity"].as_u64().and_then(|v| u32::try_from(v).ok());
         self.measurements.hull_health = observed["HullHealth"].as_f64().filter(|v| (0.0..=1.0).contains(v));
         let s = self.ships.entry(l.ship_id).or_insert_with(|| Ship::new(l.ship_id, &l.ship));
+        if s.ship_type != lower { *s=Ship::new(l.ship_id,&lower); }
         s.ship_type = lower;
         s.type_name = ship_name(&s.ship_type);
         s.name = l.ship_name.trim().to_string();
@@ -292,7 +339,17 @@ impl Fleet {
         s.modules = l
             .modules
             .iter()
-            .map(|m| ShipModule {
+            .enumerate()
+            .map(|(i, m)| {
+                let entry = &observed["Modules"][i];
+                let matched = entry["Slot"].as_str() == Some(m.slot.as_str())
+                    && entry["Item"].as_str() == Some(m.item.as_str());
+                (m, matched.then_some(entry))
+            })
+            .map(|(m, entry)| ShipModule {
+                recorded_health: entry.and_then(|v| v["Health"].as_f64())
+                    .filter(|v| (0.0..=1.0).contains(v)),
+                recorded_on: entry.and_then(|v| v["On"].as_bool()),
                 slot: m.slot.clone(),
                 item: m.item.to_ascii_lowercase(),
                 on: m.on,
@@ -333,13 +390,14 @@ impl Fleet {
     }
 
     pub fn on_shipyard_new(&mut self, n: &ev::ShipyardNew, ts: Timestamp) {
-        self.ships.insert(n.new_ship_id, Ship::new(n.new_ship_id, &n.ship_type));
+        self.ships.insert(n.new_ship_id, Ship {acquired:ts,..Ship::new(n.new_ship_id, &n.ship_type)});
         self.select_ship(Some(n.new_ship_id), ts);
     }
 
     pub fn on_ship_redeemed(&mut self, r: &ev::ShipRedeemed, here: (&str, Option<&str>, u64), ts: Timestamp) {
         if let Some(id) = r.new_ship_id {
             let mut s = Ship::new(id, &r.ship_type);
+            s.acquired=ts;
             s.location = ShipLocation {
                 system: Some(here.0.to_string()),
                 station: here.1.map(str::to_string),
@@ -362,7 +420,9 @@ impl Fleet {
         if let Some(id) = s.store_ship_id {
             self.store_ship_at(id, here, ts);
         }
-        self.ships.entry(s.ship_id).or_insert_with(|| Ship::new(s.ship_id, &s.ship_type));
+        let selected=self.ships.entry(s.ship_id).or_insert_with(||Ship::new(s.ship_id,&s.ship_type));
+        if !selected.ship_type.eq_ignore_ascii_case(&s.ship_type){*selected=Ship::new(s.ship_id,&s.ship_type);}
+        selected.location=ShipLocation::default();
         self.select_ship(Some(s.ship_id), ts);
     }
 
@@ -392,6 +452,8 @@ impl Fleet {
     }
 
     pub fn on_stored_ships(&mut self, s: &ev::StoredShips, ts: Timestamp) {
+        if ts < self.stored_ships_updated || ts < self.measurements.since || self.ships.values().any(|s|s.acquired>ts || s.loadout_ts>ts) {return;}
+        self.stored_ships_updated=ts;
         let mut seen: Vec<u64> = Vec::new();
         for (list, here) in [(&s.ships_here, true), (&s.ships_remote, false)] {
             for st in list {
@@ -448,11 +510,35 @@ impl Fleet {
         }
     }
 
+    pub fn request_transfer(&mut self, event:&ev::ModuleFetch, market:u64, at:Timestamp) -> bool {
+        let Some(slot)=event.storage_slot else {return false};
+        let item=event.stored_item.trim_start_matches('$').trim_end_matches(';').trim_end_matches("_name").to_ascii_lowercase();
+        if item.is_empty() || market==0 || event.market_id.is_some_and(|id|id!=market) || at<self.stored_modules_updated {return false}
+        let key=(item,slot);
+        if self.transfers.get(&key).is_some_and(|t|t.requested>=at){return false}
+        self.transfers.insert(key,ModuleTransfer{
+            requested:at,destination:market,available:None,
+            expected:event.transfer_time.filter(|n|*n>=0).and_then(|n|at.0.checked_add(n)).map(Timestamp),
+            fee:event.transfer_cost.and_then(|v|v.try_into().ok())
+        });
+        true
+    }
+
+    pub fn pending_transfer(&self,item:&str)->Option<&ModuleTransfer>{
+        self.transfers.iter().filter(|((s,_),t)|s.eq_ignore_ascii_case(item) && t.available.is_none())
+            .map(|(_,t)|t).max_by_key(|t|t.requested)
+    }
+
     pub fn on_stored_modules(&mut self, m: &ev::StoredModules, ts: Timestamp) {
+        if ts < self.stored_modules_updated {return;}
         self.stored_modules = m
             .items
             .iter()
             .map(|i| StoredModuleInfo {
+                storage_slot:i.storage_slot,
+                quoted_at: m.market_id,
+                transfer_cost: i.transfer_cost.and_then(|v| v.try_into().ok()),
+                transfer_seconds: i.transfer_time.and_then(|v| v.try_into().ok()),
                 name: i.name.trim_start_matches('$').trim_end_matches(';').trim_end_matches("_name").to_ascii_lowercase(),
                 name_localised: i.name_localised.clone(),
                 system: i.star_system.clone().or_else(|| Some(m.star_system.clone())),
@@ -464,6 +550,14 @@ impl Fleet {
                 in_transit: i.in_transit.unwrap_or(false),
             })
             .collect();
+        for ((item,slot),transfer) in &mut self.transfers {
+            if ts>transfer.requested && transfer.available.is_none() && m.market_id==transfer.destination
+                && self.stored_modules.iter().any(|s|s.name==*item && s.storage_slot==*slot
+                    && s.market_id==Some(transfer.destination) && !s.in_transit && !s.hot
+                    && s.system.as_deref().is_some_and(|n|n.eq_ignore_ascii_case(&m.star_system))) {
+                transfer.available=Some(ts);
+            }
+        }
         self.stored_modules_updated = ts;
     }
 
@@ -502,6 +596,9 @@ mod tests {
         assert_eq!(fleet.measurements.cargo_capacity, None);
         assert_eq!(fleet.measurements.hull_health, None);
         assert_eq!(fleet.measurements.fuel, Some(0.0));
+        fleet.observe_dashboard_fuel(None, nexus_journal::Timestamp(101));
+        assert_eq!(fleet.measurements.fuel_observed_at, ts);
+        assert!(!fleet.measurements.fuel_current);
 
         fleet.on_loadout(&loadout, r#"{"FuelCapacity":{"Main":0},"CargoCapacity":0}"#, ts);
         assert_eq!(fleet.measurements.fuel_capacity, Some(0.0));

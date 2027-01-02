@@ -44,6 +44,10 @@ pub(crate) struct Request {
 }
 
 impl Request {
+    pub(crate) fn valid_for(&self, scope: &Scope, origin: &str) -> bool {
+        &self.scope == scope && self.origin == origin && self.fresh(Instant::now())
+    }
+
     pub(super) fn scope(&self) -> &Scope { &self.scope }
 
     pub(super) fn fresh(&self, now: Instant) -> bool {
@@ -99,7 +103,10 @@ impl Lead {
     pub(crate) fn exclude_collected(&mut self, collected: impl Fn(&str) -> bool) -> bool {
         let original = self.species_names.len();
         self.species_names.retain(|name| !collected(name));
-        self.partly_collected = original != self.species_names.len();
+        self.partly_collected |= original != self.species_names.len();
+        if self.partly_collected {
+            self.remaining = None;
+        }
         self.species = self.species_names.join(", ");
         if self.complete_species_list && self.conditional.is_none() {
             self.remaining = self.species_names.iter().try_fold(0_u64, |sum, name| {
@@ -125,7 +132,7 @@ impl Search {
 
     pub(crate) fn provenance(&self) -> String {
         let source = match self.kind {
-            Kind::Recorded => "Sure Value (Spansh)",
+            Kind::Recorded => "Recorded species (Spansh)",
             Kind::Predicted => "Bonus Hunt (Spansh and local footfall records)",
             Kind::Cartography => "Road to Riches (Spansh)",
         };
@@ -163,6 +170,10 @@ impl SearchEvidence {
         let changed = self.outlets.update(ctx, key, origin, db);
         if changed { self.revision = self.revision.wrapping_add(1); }
         changed
+    }
+
+    pub(crate) fn income_fresh(&self) -> bool {
+        self.income_report.as_ref().is_some_and(|(_, _, created)| created.elapsed() < INCOME_TTL)
     }
 
     pub(crate) fn revision(&self) -> u64 {
@@ -326,7 +337,7 @@ impl ExobioUi {
         snapshot: (&crate::objectives::Memory, i64),
     ) {
         if snapshot.0.active.and_then(|id| snapshot.0.objective(id))
-            .is_some_and(|goal| goal.draft.criterion == crate::objectives::Criterion::OngoingIncome)
+            .is_some_and(|goal| crate::objectives::goal::researches_income(&goal.draft))
         {
             return; // The executive owns the ongoing income cycle.
         }
@@ -697,3 +708,194 @@ pub(super) const BONUS_LIMIT: usize = MAX_LEADS;
 mod tests;
 #[cfg(test)]
 pub(crate) use tests::{colonia_fixture, colonia_income_searches};
+
+pub(super) fn budget_tour(
+    game: &GameState, request: &Request, species: &str, radius: u32, filters: Filters,
+    candidates: &[Candidate], minutes: u64, boxel_sweep: bool,
+) -> Option<(super::PlannedRoute, String)> {
+    use crate::objectives::{evidence::PersonalSurvey, valuation::{Circuit, Fuel, cost_line, field_minutes}};
+    let ship = game.fleet.current()?;
+    if game.location.hyperspace || ship.loadout_ts < game.cmdr.last_login { return None; }
+    let mut trip = Circuit::new(crate::station::departure_pos(game)?);
+    let personal = PersonalSurvey::new(game);
+    let search = predicted(request, species, radius, filters, candidates);
+    let mut pending = search.leads.into_iter().filter_map(|mut lead| {
+        if !personal.remaining(Kind::Predicted, &mut lead) { return None; }
+        let mut matches = candidates.iter().filter(|c| c.system == lead.system && c.body == lead.body);
+        let candidate = matches.next()?;
+        if matches.next().is_some() { return None; }
+        Some((candidate, lead.position()?))
+    }).collect::<Vec<_>>();
+    let work = field_minutes(Kind::Predicted, 1, None);
+    let mut coverage = String::new();
+    if boxel_sweep {
+        // Only returned systems with a position consistent with the address.
+        // The high system-number bits do not establish the size of a population.
+        let mut groups = std::collections::BTreeMap::new();
+        for (candidate, pos) in &pending {
+            let Some(address) = candidate.address else { continue };
+            if !nexus_uplink::geo::star_pos_matches_address(address, *pos) { continue; }
+            let SurveyProgress { visited, scanned, .. } = survey_progress(game, address);
+            let entry = groups.entry(boxel(address)).or_insert_with(std::collections::BTreeMap::new);
+            entry.insert(address, (visited, scanned, *pos));
+        }
+        let (key, systems) = groups.iter().filter_map(|(key, systems)| {
+            let nearest = systems.values().filter(|(v,s,_)| !v && !s)
+                .filter_map(|(_,_,pos)| trip.extend(*pos, ship.max_jump_range, work, 1, Some(minutes)))
+                .map(|route| route.scenario.total[1]).min()?;
+            Some((key, systems, nearest))
+        }).min_by_key(|(_, systems, nearest)| (*nearest, std::cmp::Reverse(systems.values().filter(|(v,s,_)| !v && !s).count())))
+          .map(|(k,s,_)| (k,s))?;
+        let visited = systems.values().filter(|(v,_,_)| *v).count();
+        let scanned = systems.values().filter(|(_,s,_)| *s).count();
+        coverage = format!("Boxel {key:x}, mass code {}. {} candidate systems, {visited} visited, {scanned} scanned. Counts can overlap. Barren and undiscovered totals unknown. ",
+            char::from(b'a' + (key & 7) as u8), systems.len());
+        pending.retain(|(c, pos)| c.address.and_then(|id| systems.get(&id))
+            .is_some_and(|(v,s,p)| !v && !s && p == pos));
+    }
+    let allowance = f64::from(filters.quiet_detour_ly);
+    let mut scans = std::collections::HashMap::<u64, usize>::new();
+    if allowance > 0.0 {
+        for system in game.exploration.systems.values().filter(|s| s.address != 0 && s.bodies.values().any(|b| b.has_scan)) {
+            *scans.entry(boxel(system.address)).or_default() += 1;
+        }
+    }
+    let mut first_choice = String::new();
+    let mut chosen = Vec::new();
+    while chosen.len() < super::TOUR_PLANETS {
+        let choices: Vec<_> = pending.iter().enumerate().filter_map(|(index, (c, pos))| {
+            let next = trip.extend(*pos, ship.max_jump_range, work, c.value_base.try_into().ok()?, Some(minutes))?;
+            Some((index, next, nexus_model::location::distance(trip.here, *pos)))
+        }).collect();
+        let Some(nearest) = choices.iter().map(|x| x.2).reduce(f64::min) else { break };
+        let rank = |i: usize| {
+            let (c, pos) = pending[i];
+            let local = c.address.filter(|a| *a != 0 && nexus_uplink::geo::star_pos_matches_address(*a, pos))
+                .map(|a| scans.get(&boxel(a)).copied().unwrap_or(0));
+            (local, separation(pos))
+        };
+        let Some((index, next, distance)) = choices.into_iter()
+            .filter(|x| x.2 <= nearest + allowance && (nearest > 0.0 || x.2 == 0.0))
+            .min_by(|a,b| {
+                if allowance == 0.0 { return a.2.total_cmp(&b.2); }
+                let (sa, da) = rank(a.0);
+                let (sb, db) = rank(b.0);
+                sa.unwrap_or(usize::MAX).cmp(&sb.unwrap_or(usize::MAX))
+                    .then_with(|| db.total_cmp(&da)).then_with(|| a.2.total_cmp(&b.2))
+            }) else { break };
+        if chosen.is_empty() && allowance > 0.0 {
+            let (local, gap) = rank(index);
+            let scans = local.map_or_else(|| "Boxel history unknown".into(), |n| format!("{n} personally scanned systems in boxel"));
+            first_choice = format!("First stop · {scans}, geometry separation {gap:.0} ly, +{:.1} ly over nearest. ", distance-nearest);
+        }
+        chosen.push(pending.remove(index).0);
+        trip = next;
+    }
+    if chosen.is_empty() { return None; }
+    let [fast, slow] = trip.scenario.total;
+    let costs = cost_line(trip.scenario.budget(Some(trip.base), Fuel::capture(game), None));
+    let order = if allowance > 0.0 { "Quiet-region preference" } else { "Nearest first" };
+    let description = format!("{coverage}{first_choice}{order}, {} predicted bodies. {fast}-{slow} min with return to origin and sale. {} Cr base if found, {} gross Cr/h at slow pace. {costs} Check fuel, landing and Vista access. Return leg estimated only.",
+        chosen.len(), trip.base, trip.rate(None));
+    Some((super::candidate_route(game, species, &chosen, true), description))
+}
+
+/// Finite Sol-to-landmark segments include each endpoint. The harmonic mean
+/// rewards both vertical offset and corridor separation without estimating traffic.
+fn separation(p: [f64; 3]) -> f64 {
+    let mut gap = f64::INFINITY;
+    for &(name, end) in crate::pages::galaxy_map::LANDMARKS {
+        if !matches!(name, "Colonia" | "Sagittarius A*") { continue; }
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
+        let t = (dot(p, end) / dot(end, end)).clamp(0.0, 1.0);
+        gap = gap.min(nexus_model::location::distance(p, end.map(|x| x * t)));
+    }
+    let height = p[1].abs();
+    if gap == 0.0 || height == 0.0 { 0.0 } else { 2.0 / (gap.recip() + height.recip()) }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SurveyProgress {
+    visited: bool,
+    scanned: bool,
+    biological: usize,
+    analysed: usize,
+    resolved: bool,
+}
+
+fn survey_progress(game: &GameState, address: u64) -> SurveyProgress {
+    let system = game.exploration.systems.get(&address);
+    let mut status = SurveyProgress {
+        visited: game.history.visited.contains_key(&address) || address == game.location.system_address,
+        scanned: false, biological: 0, analysed: 0, resolved: false,
+    };
+    if let Some(sys) = system {
+        status.resolved = sys.all_bodies_found && sys.fss_body_count.is_some_and(|n| n > 0
+            && sys.bodies.values().filter(|b| b.has_scan).count() >= n as usize);
+        for body in sys.bodies.values() {
+            status.scanned |= body.has_scan || body.mapped || !body.organics.is_empty()
+                || !body.genuses.is_empty() || body.bio_signals > 0;
+            if body.bio_signals > 0 || !body.organics.is_empty() || !body.genuses.is_empty() {
+                status.biological += 1;
+            }
+            status.analysed += body.organics.iter().filter(|o| o.analysed).count();
+        }
+    }
+    status
+}
+
+pub(super) fn boxel_history(ui: &mut egui::Ui, game: &GameState, list: &[&Candidate]) {
+    ui.collapsing("Boxel progress · personal records", |ui| {
+        ui.small("Only returned systems with matching address and coordinates. Visits and scans come from journal history. No recorded biology does not establish a barren system.");
+        let mut groups = std::collections::BTreeMap::new();
+        for c in list {
+            let (Some(id), Some(pos)) = (c.address, c.system_pos) else { continue };
+            if !nexus_uplink::geo::star_pos_matches_address(id, pos) { continue; }
+            groups.entry(boxel(id)).or_insert_with(std::collections::BTreeMap::new)
+                .entry(id).or_insert_with(|| (&c.system, survey_progress(game,id)));
+        }
+        if groups.is_empty() { ui.label("No validated boxel positions."); }
+        for (key, systems) in groups {
+            let pending = systems.values().filter(|(_, s)| !s.visited && !s.scanned).count();
+            let mass = char::from(b'a' + (key & 7) as u8);
+            ui.collapsing(format!("{key:x} · mass {mass} · {pending} of {} without visits or scans", systems.len()), |ui| {
+                for (_, (name, s)) in systems {
+                    let visit = if s.visited { "Visited" } else { "No visit recorded" };
+                    let scan = if s.resolved { "Full scan recorded" } else if s.scanned { "Partial scan" } else { "Scan unknown" };
+                    let bio = if s.biological > 0 {
+                        format!("{} bodies with biology · {} analyses",s.biological,s.analysed)
+                    } else if s.resolved { "No biology recorded".into() } else { "Biology unknown".into() };
+                    ui.label(format!("{name} · {visit} · {scan} · {bio}"));
+                }
+            });
+        }
+    });
+}
+
+fn boxel(address: u64) -> u64 {
+    let mass_code = address & 7;
+    address & ((1_u64 << (44 - 3 * mass_code)) - 1)
+}
+
+#[test]
+fn boxel_progress_distinguishes_unvisited_scan_and_resolved_without_biology() {
+    let mut game = GameState::default();
+    assert!(!survey_progress(&game, 42).visited);
+    let sys = game.exploration.system_mut(42, "Example", Timestamp(10));
+    sys.fss_body_count = Some(1);
+    sys.all_bodies_found = true;
+    sys.body_mut(1, "Example 1").has_scan = true;
+    let status = survey_progress(&game, 42);
+    assert!(!status.visited && status.scanned && status.resolved && status.biological == 0);
+    let b = game.exploration.systems.get_mut(&42).unwrap().body_mut(1, "Example 1");
+    b.has_scan = false;
+    b.bio_signals = 2;
+    let status = survey_progress(&game, 42);
+    assert!(status.scanned && !status.resolved && status.biological == 1);
+}
+
+#[test]
+fn boxel_uses_address_without_system_number() {
+    assert_eq!(boxel(6_406_446_944_978), boxel(6_681_324_851_922));
+    assert_ne!(boxel(6_406_446_944_978), boxel(10_477_373_803));
+}

@@ -257,6 +257,86 @@ async fn socket_loop(
 mod tests {
     use super::*;
 
+    // One opt-in inbound sample. No persistence of frames, station names or uploader metadata.
+    #[test]
+    #[ignore = "requires authorized public EDDN reception"]
+    fn qualify_public_relay() {
+        assert_eq!(
+            std::env::var("PRAETORIUM_QUALIFY_RECEIVE").as_deref(),
+            Ok("1")
+        );
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let cfg = EddnConfig::default();
+            let stats = Arc::new(EddnStats::new(1));
+            let mut decoder = decode::Decoder::new(stats.clone(), cfg.dedupe_window);
+            let mut socket = tokio::time::timeout(Duration::from_secs(12), connect(&cfg))
+                .await
+                .expect("relay connection timeout")
+                .expect("relay");
+            let _ = tokio::time::timeout(Duration::from_secs(10), async {
+                for _ in 0..20 {
+                    let message = socket.recv().await.unwrap();
+                    for frame in message.iter() {
+                        decoder.handle_frame(frame);
+                    }
+                }
+            })
+            .await;
+            let s = stats.snapshot();
+            println!(
+                "accepted={} converted={} invalid={} duplicates={}",
+                s.total_messages, s.ingested, s.decode_errors, s.duplicates
+            );
+            assert!(s.total_messages > 0 && s.ingested > 0);
+        });
+    }
+
+    #[test]
+    fn watchdog_reconnects_and_receives_without_a_page_visit() {
+        use zeromq::SocketSend;
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let mut relay = zeromq::PubSocket::new();
+                let endpoint = relay.bind("tcp://127.0.0.1:0").await.unwrap().to_string();
+                let cfg = EddnConfig {
+                    endpoint,
+                    watchdog: Duration::from_millis(350),
+                    backoff_min: Duration::from_millis(30),
+                    ..Default::default()
+                };
+                let stats = Arc::new(EddnStats::new(1));
+                let (tx, rx) = crossbeam_channel::bounded(8);
+                let (stop, signal) = watch::channel(false);
+                let task = tokio::spawn(socket_loop(cfg, tx, stats.clone(), signal));
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    // Keep the first connection silent. Send only after watchdog recovery.
+                    while stats.snapshot().connects < 2 {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                    loop {
+                        relay.send("resumed".into()).await.unwrap();
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                        if let Ok(frame) = rx.try_recv() {
+                            assert_eq!(frame, b"resumed");
+                            break;
+                        }
+                    }
+                })
+                .await
+                .expect("automatic relay reconnect");
+                assert!(stats.snapshot().last_error.is_none());
+                stop.send(true).unwrap();
+                task.await.unwrap();
+            });
+    }
+
     #[test]
     fn stops_cleanly_without_network() {
         // An unroutable endpoint: the subscriber keeps retrying until dropped.

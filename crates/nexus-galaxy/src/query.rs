@@ -907,7 +907,7 @@ pub(crate) fn system_by_id(conn: &Connection, id64: u64) -> Result<Option<System
 
 pub(crate) fn system_by_name(conn: &Connection, name: &str) -> Result<Option<SystemInfo>> {
     let sql = format!(
-        "SELECT {SYSTEM_COLS} FROM systems AS sy WHERE sy.name_lower = ?1 ORDER BY (sy.x IS NULL), sy.updated DESC LIMIT 1"
+        "SELECT {SYSTEM_COLS} FROM systems AS sy WHERE sy.name_lower = ?1 AND (SELECT count(*) FROM systems WHERE name_lower = ?1) = 1"
     );
     Ok(conn
         .prepare_cached(&sql)?

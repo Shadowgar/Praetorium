@@ -22,8 +22,20 @@ pub(crate) enum Activity {
     Service,
 }
 
+/// Native review destination. Never derive identifiers from localized presentation text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ReviewTarget {
+    Body(u64, u32),
+    System(String),
+    Good(u64, String),
+    Outlet { market: u64, vista: bool, cartography: bool },
+    Ring { address: u64, system: String, ring: String, commodity: String },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct Opportunity {
+    #[serde(skip)]
+    pub target: Option<ReviewTarget>,
     pub activity: Activity,
     pub id: String,
     pub destination: String,
@@ -61,18 +73,6 @@ impl Opportunity {
         .collect::<Vec<_>>()
         .join(". ")
     }
-}
-
-pub(crate) fn survey_time_range(distance: f64, jump: f64, cartography: bool) -> Option<[u64; 2]> {
-    if !distance.is_finite() || !(0.0..=160.0).contains(&distance) || !jump.is_finite() || jump <= 0.0 {
-        return None;
-    }
-    // Straight-line jump count is a best-case proxy. Use a shorter effective jump for the slower scenario.
-    let fast = (distance / jump).ceil() as u64;
-    let slow = (distance / (jump * 0.65)).ceil().min(200.0) as u64;
-    if fast > slow { return None; }
-    let on_site = if cartography { [5, 12] } else { [15, 35] };
-    Some([fast * 4 + on_site[0] + 5, slow * 6 + on_site[1] + 15])
 }
 
 pub(crate) fn survey_id(system: &str, body: &str, biological: bool) -> String {
@@ -223,6 +223,7 @@ pub(super) fn biology(game: &GameState) -> Option<Opportunity> {
         .min_by_key(|(b, p)| (Reverse(p.map(|p| p.value)), Reverse(b.bio_signals), b.id))?;
     let (body, prediction) = body;
     Some(Opportunity {
+        target: Some(ReviewTarget::Body(system.address, body.id)),
         activity: Activity::Survey,
         id: format!("survey/{}/{}", system.address, body.id),
         destination: body.name.clone(),
@@ -343,6 +344,16 @@ pub(crate) fn needed_services(evidence: super::assessment::AssessmentEvidence<'_
     needed
 }
 
+pub(crate) fn vista_options(evidence: super::assessment::AssessmentEvidence<'_>, radius: f64, nearest: bool) -> Vec<String> {
+    let (Some(game), Some(scope), Some(searches)) = (evidence.game(), evidence.search_scope(), evidence.searches) else {
+        return Vec::new();
+    };
+    let loc = &game.location;
+    let stations = searches.outlets.for_scope(Some(&scope), loc.system_address, loc.last_arrival);
+    ranked_outlets(game, stations, true, false, |_, _| true, Services::NONE, (radius, nearest))
+        .into_iter().map(|outlet| format!("{} ({}).", outlet.offer.line(), outlet.offer.evidence)).collect()
+}
+
 pub(super) struct Outlet {
     pub offer: Opportunity,
     pub estimated: Option<i64>,
@@ -359,6 +370,18 @@ pub(super) fn redemption(
     cartography: bool,
     in_area: impl Fn(&str, Option<[f64; 3]>) -> bool,
     needed: Services,
+) -> Vec<Outlet> {
+    ranked_outlets(game, stations, biology, cartography, in_area, needed, (50., false))
+}
+
+fn ranked_outlets(
+    game: &GameState,
+    stations: &[StationInfo],
+    biology: bool,
+    cartography: bool,
+    in_area: impl Fn(&str, Option<[f64; 3]>) -> bool,
+    needed: Services,
+    (radius, nearest): (f64, bool),
 ) -> Vec<Outlet> {
     let loc = &game.location;
     let held = biological_records(game);
@@ -380,9 +403,10 @@ pub(super) fn redemption(
     };
     let mut options = Vec::new();
     for st in stations {
-        let docked = loc.docked
+        let docked = loc.docked && st.system_id64 == Some(loc.system_address)
             && loc.station.as_ref().is_some_and(|s| {
-                s.market_id == st.market_id && s.system_address == loc.system_address
+                s.market_id == st.market_id && crate::station::station_time(game, s).is_some()
+                    && s.name.eq_ignore_ascii_case(&st.name)
             });
         let Some(system_id) = st.system_id64.filter(|id| *id != 0) else {
             continue;
@@ -396,7 +420,7 @@ pub(super) fn redemption(
                 .zip(position)
                 .map(|(a, b)| nexus_model::location::distance(a, b))
         };
-        let Some(ly) = ly.filter(|d| d.is_finite() && *d <= 50.0) else {
+        let Some(ly) = ly.filter(|d| d.is_finite() && *d <= radius && *d <= 50.0) else {
             continue;
         };
         if !in_area(&st.system, position)
@@ -455,6 +479,8 @@ pub(super) fn redemption(
         let rank = (
             Reverse(refuel),
             Reverse(docked),
+            // Respect an explicit distance priority before retaining the top three.
+            nearest.then_some((ly.to_bits(), distance.map(f64::to_bits).unwrap_or(u64::MAX))),
             Reverse(count),
             pads.is_none(),
             Reverse(estimated),
@@ -556,6 +582,7 @@ pub(super) fn redemption(
                     docked,
                     refuel,
                     offer: Opportunity {
+                    target: Some(ReviewTarget::Outlet { market: st.market_id, vista, cartography: uc }),
                     activity: if count == 0 {
                         Activity::Service
                     } else {
@@ -662,6 +689,12 @@ mod tests {
         assert!(found[0].offer.requires.contains("Docking confirmed"));
         assert!(found[1].offer.requires.contains("conservative bound"));
 
+        let mut moved = rows.iter().find(|row| row.market_id == 44).unwrap().clone();
+        moved.system = "Elsewhere".into();
+        moved.system_id64 = Some(6789);
+        moved.pos = Some([101., 0., 0.]);
+        assert!(redemption(game, &[moved], false, false, |_, _| true, Services::REFUEL).is_empty());
+
         game.location.docked = false;
         let found = outlets(game);
         assert_eq!(found.len(), 1);
@@ -749,6 +782,18 @@ mod tests {
         remote.system = "Nearby".into();
         remote.pos = Some([108.0, 0.0, 0.0]);
         remote.name = "Remote outlet".into();
+        let filtered = |rows: &[StationInfo], radius, nearest| ranked_outlets(
+            model.active().unwrap(), rows, true, false, |_, _| true, Services::NONE, (radius, nearest)
+        );
+        assert!(filtered(std::slice::from_ref(&remote), 7.99, true).is_empty());
+        assert_eq!(filtered(std::slice::from_ref(&remote), 8., true).len(), 1);
+        let mut rows = vec![remote.clone(); 4];
+        for (i, row) in rows.iter_mut().enumerate() {
+            row.market_id += i as u64;
+            row.pos = Some([108. - i as f64, 0., 0.]);
+        }
+        rows[3].max_pad = None;
+        assert_eq!(filtered(&rows, 10., true)[0].distance, 5.);
         let candidates = redemption(
             model.active().unwrap(),
             std::slice::from_ref(&remote),

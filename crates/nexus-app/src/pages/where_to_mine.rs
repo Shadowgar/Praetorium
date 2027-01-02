@@ -56,6 +56,7 @@ pub struct WhereUi {
     show_options: bool,
     /// Rows shown near you.
     shown: usize,
+    origin: Option<egui::Id>,
     near: Slot<Result<Found, String>>,
     route: Slot<Result<Found, String>>,
     /// What the results were searched with (a route also its stops and destination).
@@ -81,6 +82,7 @@ impl Default for WhereUi {
             order: Order::Nearest,
             show_options: false,
             shown: ROWS,
+            origin: None,
             near: Slot::default(),
             route: Slot::default(),
             near_query: None,
@@ -91,6 +93,23 @@ impl Default for WhereUi {
 }
 
 impl WhereUi {
+    pub(super) fn supports_material(name: &str) -> bool {
+        ground_odds::materials().into_iter().any(|m| m.eq_ignore_ascii_case(name))
+    }
+
+    pub(super) fn prepare_contract(&mut self, name: &str, destination: Option<&str>) {
+        let Some(material) = ground_odds::materials().into_iter().find(|m| m.eq_ignore_ascii_case(name)) else { return };
+        self.material = Some(material);
+        self.autorun = false;
+        self.mode = if destination.is_some() { Mode::Route } else { Mode::Near };
+        if let Some(system) = destination { self.to = system.to_owned(); }
+        self.near = Slot::default();
+        self.route = Slot::default();
+        self.near_query = None;
+        self.route_query = None;
+        self.shown = ROWS;
+    }
+
     /// `where` searches near you on the first frame when `autorun`, `where:Monazite` looking for that material,
     /// `where-route` towards Colonia (screenshot runs).
     pub fn new(tab: Option<&str>, autorun: bool) -> Self {
@@ -139,7 +158,27 @@ fn odds_note() -> String {
 
 pub fn show(ui: &mut Ui, gs: &GameState, st: &mut WhereUi, spansh: &nexus_spansh::Spansh, rt: &tokio::runtime::Handle, route_end: Option<&str>) -> Option<Action> {
     let mut action = None;
+    let loc = &gs.location;
+    let origin = egui::Id::new((&gs.cmdr.fid, &gs.cmdr.name, gs.session.start.0, loc.system_address,
+        &loc.system, loc.star_pos.map(|p| p.map(f64::to_bits)), loc.last_arrival.0));
+    let waiting = crate::station::departure(gs).is_none();
+    if st.origin.replace(origin).is_some_and(|prior| prior != origin) || waiting {
+        st.near = Slot::default();
+        st.route = Slot::default();
+        st.near_query = None;
+        st.route_query = None;
+        st.shown = ROWS;
+    }
     let own = sf::own_grounds(gs);
+    if waiting {
+        footnote(ui, if loc.hyperspace {
+            "In transit · wait for arrival before searching for mining locations."
+        } else {
+            "Waiting for journal confirmation of your system before searching for mining locations."
+        });
+        your_grounds(ui, &own);
+        return None;
+    }
     let material = st.material;
     // Wide windows put this system and your grounds beside the search, where a long list doesn't push them away.
     widgets::split_min(ui, 0.68, 620.0, 308.0, |ui| search(ui, gs, st, spansh, rt, route_end, &own, &mut action), |ui| {
@@ -357,7 +396,7 @@ fn near_you(ui: &mut Ui, gs: &GameState, st: &mut WhereUi, spansh: &nexus_spansh
     if st.near.tick_result() {
         st.shown = ROWS;
     }
-    let origin = gs.location.star_pos;
+    let origin = crate::station::departure_pos(gs);
     controls_row(ui, |ui| {
         class_control(ui, st, own);
         volcanism_control(ui, st, own);
@@ -436,7 +475,7 @@ fn near_you(ui: &mut Ui, gs: &GameState, st: &mut WhereUi, spansh: &nexus_spansh
             .on_hover_text("A route through the first systems in this list, each leg to the nearest one left, on the Navigation page")
             .clicked()
         {
-            *action = Some(Action::Follow(sf::near_tour(&list, TOUR_SYSTEMS, gs.location.star_pos, tours::jump_range(gs))));
+            *action = Some(Action::Follow(sf::near_tour(&list, TOUR_SYSTEMS, crate::station::departure_pos(gs), tours::local_range(gs))));
         }
     });
     ui.add_space(6.0);
@@ -622,7 +661,7 @@ fn along_route(
     action: &mut Option<Action>,
 ) {
     st.route.tick_result();
-    let from = gs.location.system.trim().to_string();
+    let from = crate::station::departure(gs).unwrap_or_default().trim().to_string();
     controls_row(ui, |ui| {
         let hint = route_end.map_or_else(|| "Destination system".to_string(), |e| format!("{e} (your route's end)"));
         label(ui, "To");
@@ -636,7 +675,9 @@ fn along_route(
     controls_row(ui, |ui| locations_control(ui, st));
     material_grounds(ui, st);
     let typed = st.to.trim().to_string();
-    let to = if typed.is_empty() { route_end.map(str::to_string) } else { Some(typed) };
+    let to = if typed.is_empty() {
+        route_end.map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned)
+    } else { Some(typed) };
     if widgets::disclosure(ui, &mut st.show_options, "Options") {
         controls_row(ui, |ui| {
             arrival_option(ui, st);
@@ -673,7 +714,9 @@ fn along_route(
             st.route.run_async(ui.ctx(), rt, async move { sf::along(&sp, &q, stops).await });
         }
     });
-    if to.is_none() {
+    if from.is_empty() {
+        footnote(ui, "Waiting for the journal to confirm your departure system.");
+    } else if to.is_none() {
         footnote(ui, "Type a destination, or plot a route in the game's galaxy map or on the Navigation page: its end is used.");
     }
     ui.add_space(6.0);
@@ -716,11 +759,11 @@ fn along_route(
     ui.add(egui::Label::new(RichText::new(line).color(pal::text())).wrap());
     ui.add_space(6.0);
     if widgets::primary_button(ui, &format!("{} Follow this route", icon::NAVIGATION_ARROW))
-        .on_hover_text("The stops in order, then your destination, on the Navigation page; the next system goes to the clipboard after every jump")
+        .on_hover_text("The stops in order, then your destination, on the Navigation page; automatic copying follows your clipboard preference")
         .clicked()
     {
         let to_pos = found.ends.map(|(_, b)| b);
-        *action = Some(Action::Follow(sf::route_plan(&stops, gs.location.star_pos, to, to_pos, tours::jump_range(gs))));
+        *action = Some(Action::Follow(sf::route_plan(&stops, crate::station::departure_pos(gs), to, to_pos, tours::local_range(gs))));
     }
     ui.add_space(6.0);
     stops_table(ui, gs, &stops, q.material, action);

@@ -4,6 +4,196 @@ Independent semantic versions. Development milestones are not public releases. T
 
 ## Unreleased
 
+- Dashboard now follows the selected activity through evidence, alternatives and workspace links. Ask shows the observation time for attached location, ship and route records when available.
+- A newly plotted route withdraws the previous destination while Praetorium waits for the matching route file. Ship changes retire queued warnings tied to the previous vessel.
+- Station prices, module transfers, Vista sales and proposed objectives use more specific commander and visit evidence. Older pending proposals may need a fresh comparison before approval.
+- Fleet retains working drafts when comparison ships change. Reload saved builds after a file conflict. HUD can preview the original backup colours before applying them.
+- Missions omits expired and redirected contracts from commodity sourcing and keeps history recovery tied to the most recent clear.
+
+### 0.1.0-alpha.38 | Operational and financial continuity
+
+- Added session reconciliation and transaction inspection, with separate cargo basis, operating costs, asset movements, transfers and unexplained differences.
+- Connected Holdings, Results, Ask and Market to recorded financial evidence. Exposed conditional rewards, uncertain redemptions, demand-limited cargo estimates and all eligible visible depots. Replayed financial receipts are filtered per commander.
+
+- Connected accepted trade stops to station, access, ship fit, market and receipt evidence across Dashboard, Navigation, Objectives and Market. Corrected local demand matching for journal commodity names.
+- Added long itinerary controls and neutron warnings. Distinguished empty reservoirs, missing measurements and retained fuel after refueling.
+
+- Frontier separates token refusal, cooldown, permission and endpoint failures. Saved records show retrieval age. Carrier diagnostics describe field types without recording payloads.
+- Windows brings off-screen overlay positions back onto the nearest monitor. Dashboard keeps transit warnings separate from route clearing, fits constrained fuel guidance and keeps Environment workspace links in reach.
+
+- Frontier identifies the balance behind a journal conflict and uses the latest local confirmation even when the amount is unchanged. Carrier and sign-in errors have clearer labels.
+- The locked desktop overlay keeps its anchor across focus changes. Fleet shows exact observed rebuy.
+- Dashboard fits longer actions above the controls, shares the inspector tab row with terminology help and uses a compact itinerary when space is tight.
+
+### 0.1.0-alpha.37 | Proposal continuity and integrated commodity trading
+
+- Review grouped receipts for frequent fills, see gross proceeds in session finances and reopen the appropriate commander record after a scope change.
+
+- Follow split commodity purchases and sales across restarts. Check the approved stop against the plotted route and inspect receipt totals, margin and recorded costs in Evidence & results.
+
+- Follow the accepted mission from Dashboard to the local Navigation planner and check journal evidence in Objectives. Pending Ask proposals stay separate.
+- Limit explicit income comparisons to the requested activities, duration and exclusions.
+- Prepare separate compatible Alpha.36 and Alpha.35 profile copies while retaining pending proposals in the upgraded original.
+
+- Keep a pending Ask proposal across follow-ups, editing, navigation and local restarts. Review alternatives separately and recheck commander evidence before saving. Authorized model follow-ups can use a bounded excerpt of the proposal.
+
+### 0.1.0-alpha.36 | Mining, acquisition and engineering
+
+- Track new extraction, cargo losses and partial sales across sessions. Review replacement mining proposals when conditions change.
+- Compare recorded mining fits, supplies, buyer demand and carrier access.
+- Plan refits for six roles with equipment sourcing, material exchanges, gathering leads and workshop routes. Confirm transfer arrival and completed engineering from journal evidence.
+- Prepare an isolated Alpha.35 fallback from a migrated V3 profile using the [offline procedure](docs/CORE-03D-V3-STORAGE.md#preparing-a-separate-alpha35-fallback-in-development).
+
+### 0.1.0-alpha.35 | Gameplay monitoring and Cognitive Core
+
+- Recover same-session cockpit readings on startup. Retain dated switch and power observations across unrelated journal entries.
+- Show reported fines and bounties in Operational Watch and reconcile attributable journal payments. High-priority spoken alerts respect existing voice controls.
+- Track approved quantities through refining, delivery and partial market sales. Keep sale receipts separate from extraction.
+- Protect the focused dashboard header, identify the departure station and trade goods, and show local flight information without a plotted destination.
+
+- Keep time, ship and activity limits across follow-ups and compare complete trips using free cargo space, compatible pads, rebuy and the slower time estimate.
+- Compare stored fits conditionally and show mining yield scenarios and break-even quantities. Keep technical evidence separate from mission steps.
+- Limit hosted requests to GPT-5.4-mini with Low or Medium reasoning and price cached input separately.
+
+### 0.1.0-alpha.34 | Reporting and provider reliability
+
+- Reconcile missing EDSM jumps with manual imports and saved receipts through a separate journal recovery command. Keep historical market and unsupported records local.
+- Show retained acknowledgements, unresolved submissions and event list freshness in Accounts & Sync. Preserve queued work across temporary list failures.
+- Finish Frontier refresh rotation on normal shutdown and retry temporary credential access failures. Preserve independently verified station and carrier evidence during profile outages.
+- Refresh EDDN station observations across minutes and use cached Spansh and EDSM evidence in local queries.
+
+### 0.1.0-alpha.33 | Ask mission approval, trip comparisons and cockpit status
+
+- Keep income follow-ups in the native planner, compare complete trips within the requested time and show conditional mining and biology thresholds.
+- Preview a selected trip in Ask. Accepting saves the objective and mission together. Modifying or cancelling leaves the active objective unchanged.
+- Distinguish a live journal from current cockpit telemetry and retain the last verified reading across repeated status reads.
+
+### 0.1.0-alpha.32 | Dashboard presentation and on-demand income comparisons
+
+- Research nearby income opportunities directly in Ask, refine constraints and preview a selected trip without changing the active objective. Use observed limpet purchases and fitted drive data when available.
+- Compare future trading, mining, exploration and exobiology trips in Ask. Inspect conditional net earnings, time, costs and uncertainty, then preview an activity before approving a mission separately.
+- Keep System and Navigation tabs, record dismissal and Ask dialog controls visible while scrolling.
+- Adapt objective actions, Environment names, power readings, Watch and Preferences to the available space. Separate unread counts from the toolbar menu dots.
+- Restore composer focus after closing context or voice options and keep multiline drafts visible with tools open.
+
+### 0.1.0-alpha.31 | Dashboard comparisons and checklist entry
+
+- Keep objective tabs visible while reading candidates and preview a mission from its selected record.
+- Adapt activity rows to their text and focus newly added checklist tasks.
+
+### 0.1.0-alpha.30 | Workshop projections and mission review
+
+- Bring selected mission previews into view, reset shopping list scroll on review and remove duplicate headings on stacked comparisons.
+- Rank exact workspace names first. Distinguish recorded timing from conditional trade scenarios.
+- Preview workshop travel using the acquisition loadout, check cargo and keep engineering targets separate from the approach route.
+
+### 0.1.0-alpha.29 | Income constraints and refit progress
+
+- Preview tighter time, destination, ship and spending conditions together. Check exclusions, route costs, ring history and combat contract evidence.
+- Keep review controls accessible on shorter windows. Inspect remaining engineering grades, material exchanges and workshop destinations.
+- Check construction loads against shared capacity and funds. Distinguish carrier finance snapshots and conflicting catalogue prices. Search synthesis recipes locally.
+- Check report identity and queue limits across writers. Uncertain submissions remain unresolved. RECOVERY-01 and integrated M1 remain open.
+
+### 0.1.0-alpha.28 | Fitting review and income alternatives
+
+* Review fitting purchases in Fleet, with ship identity, remaining quantities and engineering prerequisites. Rank estimates covered by recorded funds first.
+* Preview current income candidates in Ask and preserve saved conditions during reassessment. Compare trade travel and fuel estimates when evidence supports them.
+* Distinguish equipment variants and retrieve workshop and recipe evidence in the local Codex.
+* Guard against older balance and inventory updates. Recheck held reports inside the local closure transaction.
+
+### 0.1.0-alpha.27 | Local evidence and cockpit controls
+
+* Keep the locked overlay clear of the focused application. Show complete words in Codex results.
+* Search ships, modules, engineering, materials, commodities and resource records in the local index.
+* Check journal order on equipment changes and reject invalid biological sale amounts.
+* Review inactive reporting partitions locally without restoring consent.
+* Compare recorded net credits per hour and review constrained income objectives.
+* Evaluate distributor and shield alternatives and compatible FSD experimental effects.
+
+### 0.1.0-alpha.26 | Local quarantine review and outfitting evidence
+
+* Inspect held submissions and close them locally after confirmation, with no retransmission.
+* Apply the Alpha.25 source corrections to rebuy, capacity, slot labels, login and constrained Vista lookup.
+* Recheck equipment, ship, purchase, power and balance evidence. Compare boost performance with shield requirements.
+* Preserve radius and time in either order for supported expeditions. Refresh bundled Codex sections transactionally and retain owner scope.
+
+### 0.1.0-alpha.25 | Reporting custody and journal-backed fitting
+
+- Protect queue changes across account switches. Preserve uncertain submissions, batch membership and receipt outcomes across restart.
+- Review supported outfitting proposals against later ship, equipment, engineering and reserve evidence. Ask for clarification on conflicting targets.
+- Combine time and distance limits in supported expeditions. Check scoped sample balances and keep unverified estimates separate from sale proceeds.
+- Show journal arrival-class evidence separately from scans. Retain read-only binding inspection and HUD preview in ordinary offline sessions.
+
+### 0.1.0-alpha.24 | Reporting, commander evidence and expeditions
+
+- Authorize live sharing once per commander, journal source, account and mode in Accounts. Uncertain deliveries are held for review. Inara still requires provider approval.
+- Use --offline for local startup with the usual profile. Search journal text in Logbook and ask for Codex entries or fitting comparisons.
+- Check target location and expiry before counting kills. Distinguish unknown passenger risk.
+
+- Check earlier contiguous commander journals for competing samples. Separate Vista proceeds, system receipts, fuel and supported service expenses.
+- Compare biological trips with time and cost scenarios. First-logged rewards remain conditional.
+
+### 0.1.0-alpha.23 | Survey missions
+
+- Compare estimated travel, field work, gross credits, fuel and net hourly returns in survey proposals. A paid refuel and same-ship jump observations support a replacement cost scenario.
+- Track the first verified target touchdown separately from samples. Reconcile completed Vista collections against the accepted base estimate and keep system or batch cartographic receipts separate from body proceeds.
+
+### 0.1.0-alpha.22 | Engineering readiness
+
+- Ask can prepare a ship-bound distributor objective, check workshop access and compare material swaps against one balance. Review progress in Objectives after journal changes.
+- A fitted effect is counted once. Explicit from-scratch simulations still include it. Local trader suggestions show pad fit and data age.
+
+### 0.1.0-alpha.21 | M3-01
+
+- Research and objective planning share personal survey exclusions and gross return scenarios. Show catalog totals separately from the value of remaining work.
+- Ask can review a current ranked mission and propose bounded mining or delivery goals. Review and accept goals and missions separately. Unsupported AI choices lead back to validated options.
+- Show journal resources alongside mission context. Keep personal progress, held inventory and confirmed receipts separate.
+
+### 0.1.0-alpha.20 | M2-03
+
+- Ask and Game & Services share journal and database provenance plus recent public catalog checks. A missed lookup leaves the observed system available. Conflicting body IDs are flagged.
+- Respect provider delays during outages, bound Spansh polling by its deadline and reject mismatched jobs. Keep dated Frontier observations through incomplete refreshes. Reporting and account permissions stay unchanged.
+
+### 0.1.0-alpha.19 | M2-02
+
+- Ask can recover an observed system from the active journal before the galaxy database catches up. Hover over Game & Services for the recorded location, source and age across workspaces.
+- Keep system addresses and body IDs through conflicting catalog updates. Distinguish unavailable, stale and missing evidence. Online Ask can check public EDSM system and body identities after a Spansh miss. Reporting settings are unchanged.
+
+### 0.1.0-alpha.18 | M2-01
+
+- Accounts and Ask distinguish gateway receipts, journal acknowledgements and batch lower bounds. Tightened EDSM and Inara correlation, EDDN schema and freshness checks, EDAstro context and duplicate handling. No additional upload authorization.
+
+- Replaying a completed exobiology chain no longer reopens its partial samples or replaces a newer sampling attempt.
+
+- Logbook horizontal scrolling now reaches the end of long history descriptions when the table rounds down a fractional text width.
+
+- Recover the local survey group from journal location, cruise exit and surface events. Changing bodies clears stale surface context. A map result cannot move the commander or replace an accepted mission.
+
+- Income planning now reviews local mapping groups before departure and separates arrival-star distance from unknown ship range. Ask checks shared proposals and labels survey alternatives. Accepted missions still require explicit review to change.
+
+- Ask reserves the last permitted model request for an answer using available evidence. Follow-ups can reuse unchanged, authorized survey observations. Existing request, tool and spending limits still apply.
+
+- Ask recognizes polite income requests, keeps equivalent active goals and offers changed restrictions for review. Explicit new survey goals can reach proposal review. Current questions can follow a newly accepted mission without reopening Objectives.
+
+- Ask separates income commands from advice about the current system. Mapping questions can use journal estimates and biology evidence through the configured model. Mission status, attributed rewards and balance remain available locally. Changes still require review.
+
+- All workspaces share the application toolbar. Commander, balance and service details open over the current workspace. The narrow layout keeps Navigation in the toolbar.
+- Ask recognizes a restated income objective and keeps saved restrictions. Objectives separates completed missions from current steps. Navigation shows the accepted destination alongside the plotted route. Sampling guidance follows the journal through mapping, specimen collection and redemption.
+- Income comparisons show supported time ranges, reward basis, readiness and cost uncertainty. An alternative can open its own preview in Objectives. Acceptance still requires confirmation.
+
+- Draft Dashboard Objective details now separates proposals, accepted plans, candidate comparison, results and lifecycle records. Review opens the existing Objectives workspace.
+
+- Draft Dashboard Environment now follows actual activity, hides when coverage is lost and opens structured local records with system and workspace links.
+
+- The draft Dashboard now shows Navigation as a selectable route sequence with itinerary, refueling and source details. Recorded stops stay distinct from verified arrivals and companion plans stay separate from the plotted route.
+
+- Current System on the draft Dashboard opens six views of local journal evidence. Select a scanned body to inspect conditions, mapping estimates and recorded signals. The inspector distinguishes replay and retained locations from live arrivals.
+- The draft Dashboard toolbar opens Commander, Credits, session & holdings, and Connections & services. The three-dot menu keeps alerts, AI usage, sharing, appearance and overlay controls together.
+- The draft R12 sidebar opens workspaces directly from the expanded list or compact rail. Search by name or group with Ctrl+K and star shortcuts. Galaxy map and HUD & cockpit remain available. The brand and version bar open the commander menu.
+
+- The Dashboard adapts to journal activity. Pin a view, lock placement, save favorite workspaces, inspect Watch conditions, and read replies alongside the instruments. The toolbar opens commander, session, holdings and service details. The shared cockpit retains its observation and ownership checks. Native validation and owner gameplay review are pending.
+- Keyboard navigation restores focus after closing details and supports paging. A fresh, local Debug profile can opt into bounded cockpit diagnostics.
+
 ## [0.1.0-alpha.16] - 2026-12-13
 
 - This internal checkpoint brings all seven DESIGN-02B interface packages together for owner gameplay evaluation. The responsive sidebar, destination search and shared acknowledgments reader join the migrated workspaces. [Integrated acceptance remains open](docs/design/unified-command-workspace/design-02b-07/README.md#integrated-interface-acceptance-matrix).

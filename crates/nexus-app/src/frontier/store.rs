@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
-use super::{Endpoint, Error, Reading, Scope};
+use super::{Endpoint, Error, Payload, Reading, Scope};
 use std::collections::HashMap;
 
 const DISCONNECTED: &str = "disconnected";
@@ -60,7 +60,7 @@ impl Store {
         self.replace(DISCONNECTED)
     }
 
-    fn read_snapshots(&self, scope: &Scope) -> Result<HashMap<Endpoint, Reading>, Error> {
+    pub(super) fn read_snapshots(&self, scope: &Scope) -> Result<HashMap<Endpoint, Reading>, Error> {
         use std::io::Read as _;
         let snapshot = self.0.with_extension("snapshots");
         let file = match std::fs::File::open(snapshot) {
@@ -83,6 +83,22 @@ impl Store {
             serde_json::from_str(&plain).map_err(|_| Error::Malformed)?;
         if binding != scope.binding {
             return Err(Error::Identity);
+        }
+        for (endpoint, reading) in &snapshots {
+            if let Some(obs) = &reading.observation {
+                match (endpoint, &obs.payload) {
+                    (Endpoint::Profile, Payload::Profile(p)) => {
+                        if !p.commander_name().eq_ignore_ascii_case(&scope.commander) {
+                            return Err(Error::Identity);
+                        }
+                    }
+                    (Endpoint::Directory, Payload::Directory(_))
+                    | (Endpoint::Market, Payload::Market(_))
+                    | (Endpoint::Shipyard, Payload::Shipyard(_))
+                    | (Endpoint::Carrier, Payload::Carrier(_)) => {}
+                    _ => return Err(Error::Malformed),
+                }
+            }
         }
         Ok(snapshots)
     }

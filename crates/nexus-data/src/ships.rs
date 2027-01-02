@@ -215,6 +215,7 @@ pub fn known_pad_size(symbol: &str) -> Option<char> {
         | "independant_trader"
         | "krait_light"
         | "krait_mkii"
+        | "type11"
         | "lakonminer"
         | "mamba"
         | "mandalay"

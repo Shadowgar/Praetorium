@@ -29,6 +29,7 @@ impl Directory {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Profile {
+    last_system: Option<Named>,
     commander: Commander,
     pub(super) ship: Option<Ship>,
     ships: Option<Ships>,
@@ -66,6 +67,10 @@ enum Ships {
 }
 
 impl Profile {
+    pub(super) fn system_name(&self) -> Option<&str> {
+        self.last_system.as_ref()?.name.as_deref().map(str::trim).filter(|name| !name.is_empty())
+    }
+
     pub(super) fn fleet_size(&self) -> Option<usize> {
         Some(match self.ships.as_ref()? {
             Ships::Array(ships) => ships.iter().flatten().count(),
@@ -159,6 +164,10 @@ pub(super) struct Shipyard {
     pub(super) name: Option<String>,
     ships: Option<ShipyardList>,
     modules: Option<Outfitting>,
+    #[serde(default)]
+    pub(super) ships_invalid: bool,
+    #[serde(default)]
+    pub(super) modules_invalid: bool,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -179,6 +188,41 @@ struct Listing {
 }
 
 impl Shipyard {
+    fn decode(bytes: &[u8]) -> Result<Self, Error> {
+        #[derive(Deserialize)]
+        struct Envelope {
+            id: u64,
+            name: Option<String>,
+            ships: Option<serde_json::Value>,
+            modules: Option<serde_json::Value>,
+        }
+        let raw: Envelope = serde_json::from_slice(bytes).map_err(|_| Error::Malformed)?;
+        if raw.id == 0 { return Err(Error::NoData); }
+        // One malformed inventory must not erase a usable sibling or become zero stock.
+        let decode = |value: serde_json::Value| -> Option<Outfitting> {
+            let listings = serde_json::from_value::<Outfitting>(value).ok()?;
+            let named = |item: &Listing| item.name.as_ref().is_some_and(|n| !n.trim().is_empty());
+            let valid = match &listings {
+                Outfitting::Array(items) => items.iter().all(named),
+                Outfitting::Indexed(items) => items.values().all(named),
+            };
+            valid.then_some(listings)
+        };
+        let ships = raw.ships.as_ref().and_then(|s| s.get("shipyard_list")).cloned().and_then(decode)
+            .map(|list| ShipyardList { shipyard_list: Some(match list {
+                Outfitting::Indexed(items) => items,
+                Outfitting::Array(items) => items.into_iter().enumerate().map(|(i,item)| (i.to_string(),item)).collect(),
+            }) });
+        let ships_invalid = raw.ships.as_ref().is_some_and(|s| s.get("shipyard_list").is_some_and(|v| !v.is_null()) || !s.is_object()) && ships.is_none();
+        let has_modules = raw.modules.is_some();
+        let modules = raw.modules.and_then(decode);
+        let modules_invalid = has_modules && modules.is_none();
+        if ships.is_none() && modules.is_none() {
+            return Err(if ships_invalid || modules_invalid { Error::Malformed } else { Error::Incomplete });
+        }
+        Ok(Self { id: raw.id, name: raw.name, ships, modules, ships_invalid, modules_invalid })
+    }
+
     pub(super) fn ships_for_sale(&self) -> impl Iterator<Item = &str> {
         self.ships.iter().filter_map(|ships| ships.shipyard_list.as_ref())
             .flat_map(|ships| ships.values()).filter_map(|item| item.name.as_deref())
@@ -243,6 +287,59 @@ pub(super) enum Payload {
     Carrier(Carrier),
 }
 
+// Only fixed shape labels reach diagnostics. Never log field values or arbitrary keys.
+fn shape(value: Option<&serde_json::Value>) -> &'static str {
+    use serde_json::Value::*;
+    match value {
+        None => "missing",
+        Some(Null) => "null",
+        Some(Array(a)) if a.is_empty() => "empty-array",
+        Some(Array(_)) => "array",
+        Some(Object(_)) => "object",
+        Some(String(_)) => "string",
+        Some(Number(_)) => "number",
+        Some(Bool(_)) => "boolean",
+    }
+}
+
+fn carrier_response(bytes: &[u8]) -> Result<Carrier, Error> {
+    use serde_json::Value;
+    let mut value: Value = serde_json::from_slice(bytes).map_err(|e| {
+        tracing::warn!(class = ?e.classify(), "Frontier carrier JSON");
+        if bytes.iter().all(u8::is_ascii_whitespace) { Error::Incomplete } else { Error::Malformed }
+    })?;
+    let root = shape(Some(&value));
+    let name = shape(value.get("name"));
+    let callsign = shape(value.pointer("/name/callsign"));
+    let balance = shape(value.get("balance"));
+    let fuel = shape(value.get("fuel"));
+    let system = shape(value.get("currentStarSystem"));
+    let result = if value.is_null() || value.as_array().is_some_and(Vec::is_empty) {
+        Err(Error::Incomplete)
+    } else {
+        for field in ["balance", "fuel"] {
+            if let Some(slot) = value.get_mut(field)
+                && let Some(s) = slot.as_str()
+                && s.bytes().all(|b| b.is_ascii_digit())
+                && let Ok(n) = s.parse::<u64>()
+            {
+                *slot = n.into();
+            }
+        }
+        serde_json::from_value::<Carrier>(value).map_err(|_| Error::Malformed).and_then(|carrier| {
+            if carrier.callsign().is_none_or(|s| s.trim().is_empty()) {
+                Err(Error::Incomplete)
+            } else {
+                Ok(carrier)
+            }
+        })
+    };
+    if let Err(issue) = &result {
+        tracing::warn!(root, name, callsign, balance, fuel, system, ?issue, "Frontier carrier shape");
+    }
+    result
+}
+
 impl Payload {
     pub(super) fn parse(endpoint: Endpoint, bytes: &[u8], scope: &Scope) -> Result<Self, Error> {
         let malformed = |_| Error::Malformed;
@@ -269,13 +366,9 @@ impl Payload {
                 Self::Market(market)
             }
             Endpoint::Shipyard => {
-                let shipyard: Shipyard = serde_json::from_slice(bytes).map_err(malformed)?;
-                if shipyard.id == 0 {
-                    return Err(Error::NoData);
-                }
-                Self::Shipyard(shipyard)
+                Self::Shipyard(Shipyard::decode(bytes)?)
             }
-            Endpoint::Carrier => Self::Carrier(serde_json::from_slice(bytes).map_err(malformed)?),
+            Endpoint::Carrier => Self::Carrier(carrier_response(bytes)?),
         })
     }
 }
@@ -331,7 +424,9 @@ impl Observation {
                 (
                     credit
                         .map(|((_, balance), remote)| u64::try_from(*balance).ok() == Some(remote)),
-                    credit.map(|((at, _), _)| *at),
+                    // The chart suppresses equal samples. Their newer observation
+                    // time still supersedes a conflicting provider balance.
+                    credit.map(|((at, _), _)| local.history.credit_observed_at.max(*at)),
                 )
             }
             Payload::Market(market) => {

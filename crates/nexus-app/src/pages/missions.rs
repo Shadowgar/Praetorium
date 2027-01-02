@@ -13,7 +13,8 @@ use std::collections::BTreeMap;
 /// made.
 #[derive(Default)]
 pub struct MissionsUi {
-    pub(crate) get: WhereToGet,
+    wing: wing::Checklist,
+    get: WhereToGet,
     undo: Option<Undo>,
 }
 
@@ -23,6 +24,7 @@ pub struct MissionsUi {
 struct Undo {
     cmdr: String,
     before: Option<Timestamp>,
+    through: Timestamp,
 }
 
 /// What the Missions page keeps in settings.json.
@@ -50,11 +52,12 @@ impl MissionsPrefs {
             return None;
         }
         self.cleared.insert(cmdr.to_string(), newest);
-        Some(Undo { cmdr: cmdr.to_string(), before })
+        Some(Undo { cmdr: cmdr.to_string(), before, through: newest })
     }
 
     /// Takes back a Clear: the history is hidden up to where it was before.
     fn undo(&mut self, u: &Undo) {
+        if self.cleared(&u.cmdr) != Some(u.through) { return; }
         match u.before {
             Some(t) => {
                 self.cleared.insert(u.cmdr.clone(), t);
@@ -82,8 +85,12 @@ fn shown(history: &[MissionRecord], cleared: Option<Timestamp>) -> impl Iterator
 }
 
 /// Returns true when `prefs` changed (to be saved), and what a "where to get it" panel asks the Market page to open.
+mod wing;
+
 pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MissionsUi, prefs: &mut MissionsPrefs, src: &Sources) -> (bool, Option<Goto>) {
-    let stacks = gs.missions.massacre_stacks();
+    let now = Timestamp::now();
+    wing::show(ui, gs, now, &mut st.wing);
+    let stacks = gs.missions.massacre_stacks_at(now);
     if !stacks.is_empty() {
         for s in &stacks {
             card(ui, "", |ui| {
@@ -97,6 +104,9 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MissionsUi, prefs: &mut Missio
                 ];
                 if let Some(sys) = &s.target_system {
                     totals.push(("Target system", sys.clone(), pal::cyan()));
+                }
+                if let Some(pilot) = &s.target_pilot {
+                    totals.push(("Target pilot", pilot.clone(), pal::cyan()));
                 }
                 facts(ui, &totals);
                 let done = (s.kills_total - s.kills_remaining) as f32 / s.kills_total.max(1) as f32;
@@ -117,10 +127,13 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MissionsUi, prefs: &mut Missio
                         };
                     });
                 }
-                if gs.missions.active.values().any(|m| m.is_massacre() && m.target_faction.as_deref().unwrap_or("Unknown") == s.target_faction && m.reward.is_none()) {
+                if s.missing_rewards > 0 {
                     footnote(ui, "Some offers are unknown and excluded from the totals.");
                 }
-                ui.label(RichText::new("Each kill counts once for every issuing faction (its oldest open mission). The stack is done after the largest per-faction requirement.").small().color(pal::dim()));
+                if s.missing_deadlines > 0 || s.target_system.is_none() {
+                    footnote(ui, "Some deadlines or destinations are unknown. Verify eligibility in the game.");
+                }
+                ui.label(RichText::new("Estimated progress counts a matching kill for the oldest eligible mission per issuer. Verify completion in the game.").small().color(pal::dim()));
             });
             ui.add_space(8.0);
         }
@@ -133,14 +146,8 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MissionsUi, prefs: &mut Missio
         }
         ui.spacing_mut().item_spacing.y = 4.0;
         ui.spacing_mut().interact_size.y = 20.0;
-        let now = Timestamp::now();
         let mut list: Vec<_> = gs.missions.active.values().collect();
         list.sort_by_key(|m| m.expiry.map(|e| e.0).unwrap_or(i64::MAX));
-        let destination = |m: &Mission| match (&m.destination_station, &m.destination_system) {
-            (Some(st), Some(sys)) => format!("{st} ({sys})"),
-            (None, Some(sys)) => sys.clone(),
-            _ => m.destination_settlement.clone().unwrap_or_default(),
-        };
         let reward = |m: &Mission| m.reward.map(credits).unwrap_or_else(|| "Unknown".into());
         let expires = |m: &Mission| {
             m.seconds_left(now).map(|left| {
@@ -151,7 +158,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MissionsUi, prefs: &mut Missio
         // What Progress says, in its colour (None: the usual text colour); a redirected mission's is a badge.
         let progress = |m: &Mission| -> Option<(String, Option<Color32>)> {
             if m.redirected {
-                Some(("Complete — hand in".into(), None))
+                Some(("Redirected · verify".into(), None))
             } else if let Some(k) = m.kill_count {
                 Some((format!("{}/{} kills", m.kills.min(k), k), None))
             } else if m.cargo_total > 0 {
@@ -159,7 +166,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MissionsUi, prefs: &mut Missio
             } else if let Some(c) = &m.commodity {
                 Some((format!("{} {c}", m.count.map_or_else(|| "Unknown quantity".into(), |n| n.to_string())), Some(pal::dim())))
             } else {
-                m.passenger_count.map(|p| (format!("{p} passengers"), Some(pal::dim())))
+                m.passenger_count.map(|p| (format!("{p} passengers · {}",m.passenger_risk()), Some(if m.passenger_wanted==Some(false){pal::dim()}else{pal::warn()})))
             }
         };
         // The dispatcher scrolls this entire page, including goods and history.
@@ -167,10 +174,11 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MissionsUi, prefs: &mut Missio
         let width = |t: &str| line_width(ui, t, body.clone()) + 6.0;
         let mut widths = [158.0_f32, 144.0, 88.0, 130.0, 140.0, 126.0];
         for m in &list {
+            if let Some((text,_))=progress(m){widths[1]=widths[1].max(width(&text));}
             widths[2] = widths[2].max(expires(m).map_or(0.0, |(t, _)| width(&t)));
             widths[5] = widths[5].max(width(&reward(m)));
         }
-        widths[1] = widths[1].max(crate::widgets::badge_size(ui, "Complete — hand in").x + 2.0);
+        widths[1] = widths[1].max(crate::widgets::badge_size(ui, "Redirected · verify").x + 2.0);
         let table = Comparison::new(ui, &["Mission", "Progress", "Expires", "Faction", "Destination", "Offered"], &widths);
         if !table.stacked {
             table.header(ui, |ui, i| th(ui, table.labels[i]));
@@ -192,11 +200,17 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MissionsUi, prefs: &mut Missio
                     }
                 }
                 1 => match progress(m) {
-                    Some((t, _)) if m.redirected => { badge(ui, &t, pal::good()); }
+                    Some((t, _)) if m.redirected => {
+                        badge(ui, &t, pal::warn());
+                        if let Some(count) = m.passenger_count {
+                            ui.add(egui::Label::new(RichText::new(format!("{count} passengers · {}", m.passenger_risk()))
+                                .color(if m.passenger_wanted == Some(false) { pal::dim() } else { pal::warn() })).wrap());
+                        }
+                    }
                     Some((t, color)) => {
                         ui.label(RichText::new(t).color(color.unwrap_or_else(pal::text)));
-                        if m.is_done() {
-                            ui.label(RichText::new("Objective complete").color(pal::good()));
+                        if m.target_reached() {
+                            ui.label(RichText::new("Target count reached · verify").color(pal::warn()));
                         }
                     }
                     None => { ui.label(RichText::new("—").color(pal::dim())); }
@@ -206,12 +220,15 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut MissionsUi, prefs: &mut Missio
                     ui.label(RichText::new(t).color(color));
                 }
                 3 => { ui.label(RichText::new(&m.faction).color(pal::dim())).on_hover_text(&m.faction); }
-                4 => { ui.label(destination(m)).on_hover_text(destination(m)); }
+                4 => {
+                    let destination = m.destination_label();
+                    ui.add(egui::Label::new(&destination).wrap()).on_hover_text(destination);
+                }
                 _ => { ui.label(RichText::new(reward(m)).color(pal::gold())); }
             });
         }
     });
-    let goto = goods(ui, gs, st, src);
+    let goto = goods(ui, gs, st, src, now);
     ui.add_space(8.0);
     let changed = history(ui, gs, st, prefs);
     (changed, goto)
@@ -231,7 +248,7 @@ fn history(ui: &mut Ui, gs: &GameState, st: &mut MissionsUi, prefs: &mut Mission
     let list: Vec<&MissionRecord> = shown(all, cleared).collect();
     let hidden = all.len() - list.len();
     // Undo is for a Clear just made: until a mission ends after it, and for the commander who made it.
-    if !list.is_empty() || st.undo.as_ref().is_some_and(|u| u.cmdr != cmdr) {
+    if !list.is_empty() || st.undo.as_ref().is_some_and(|u| u.cmdr != cmdr || Some(u.through) != cleared) {
         st.undo = None;
     }
     let (mut clear, mut undo, mut show_all) = (false, false, false);
@@ -355,7 +372,7 @@ struct Goods<'a> {
 
 /// What the active missions ask you to bring, one entry per commodity: not a delivery's or a smuggling run's cargo,
 /// which the mission hands you, nor a mission that's ready to hand in.
-fn wanted_goods(gs: &GameState) -> Vec<Goods<'_>> {
+fn wanted_goods(gs: &GameState, now: Timestamp) -> Vec<Goods<'_>> {
     fn text(s: Option<&str>) -> Option<&str> {
         s.map(str::trim).filter(|s| !s.is_empty())
     }
@@ -363,16 +380,16 @@ fn wanted_goods(gs: &GameState) -> Vec<Goods<'_>> {
     for m in gs.missions.active.values() {
         let Some(symbol) = text(m.commodity_symbol.as_deref()).or(text(m.commodity.as_deref())) else { continue };
         let kind = m.name.to_ascii_lowercase();
-        if kind.contains("delivery") || kind.contains("smuggle") || m.redirected {
+        if kind.contains("delivery") || kind.contains("smuggle") || m.redirected || m.expiry.is_some_and(|at| at <= now) {
             continue;
         }
-        let tonnes = (m.count.unwrap_or(0) - m.cargo_delivered).max(0);
+        let tonnes = m.count.unwrap_or(m.cargo_total).saturating_sub(m.cargo_delivered.max(0)).max(0);
         if tonnes == 0 {
             continue;
         }
         match out.iter_mut().find(|g| g.symbol.eq_ignore_ascii_case(symbol)) {
             Some(g) => {
-                g.tonnes += tonnes;
+                g.tonnes = g.tonnes.saturating_add(tonnes);
                 g.missions.push(&m.title);
             }
             None => {
@@ -387,8 +404,11 @@ fn wanted_goods(gs: &GameState) -> Vec<Goods<'_>> {
 }
 
 /// The goods your missions ask for, each with where to get it. Returns what its panel asks the Market page to open.
-fn goods(ui: &mut Ui, gs: &GameState, st: &mut MissionsUi, src: &Sources) -> Option<Goto> {
-    let list = wanted_goods(gs);
+fn goods(ui: &mut Ui, gs: &GameState, st: &mut MissionsUi, src: &Sources, now: Timestamp) -> Option<Goto> {
+    let list = wanted_goods(gs, now);
+    if !list.iter().any(|w| st.get.is_open(w.symbol)) {
+        st.get = WhereToGet::default();
+    }
     if list.is_empty() {
         return None;
     }
@@ -406,7 +426,7 @@ fn goods(ui: &mut Ui, gs: &GameState, st: &mut MissionsUi, src: &Sources) -> Opt
                 }
             }
         });
-        crate::widgets::footnote(ui, "What your missions ask you to source, mine or donate. A delivery's cargo is handed to you with the mission, so it isn't here.");
+        crate::widgets::footnote(ui, "What your missions ask you to source, mine or donate. Check acquisition rules before buying. Mining shows outstanding mining contracts and unassigned cargo. Delivery cargo is excluded.");
     });
     goto
 }
@@ -442,7 +462,12 @@ mod tests {
         gs.missions.active.insert(1, mission(1, "Mission_Collect_Industry", "$HydrogenFuel_Name;", "Wasserstoff-Treibstoff", 12));
         gs.missions.active.insert(2, mission(2, "Mission_Mining_Boom", "$HydrogenFuel_Name;", "Wasserstoff-Treibstoff", 8));
         gs.missions.active.insert(3, mission(3, "Mission_Delivery", "$Gold_Name;", "Gold", 20));
-        let goods = wanted_goods(&gs);
+        gs.missions.active.get_mut(&1).unwrap().expiry = Some(Timestamp(100));
+        assert_eq!(wanted_goods(&gs, Timestamp(100))[0].tonnes, 8);
+        gs.missions.active.get_mut(&2).unwrap().redirected = true;
+        assert!(wanted_goods(&gs, Timestamp(100)).is_empty());
+        gs.missions.active.get_mut(&2).unwrap().redirected = false;
+        let goods = wanted_goods(&gs, Timestamp(99));
         assert_eq!(goods.len(), 1, "the delivery's gold comes with the mission");
         assert_eq!((goods[0].name.as_str(), goods[0].tonnes, goods[0].missions.len()), ("Wasserstoff-Treibstoff", 20, 2));
         assert_eq!(nexus_data::commodities::commodity(goods[0].symbol).map(|c| c.name.as_str()), Some("Hydrogen Fuel"));
@@ -465,7 +490,7 @@ mod tests {
         let mut prefs = MissionsPrefs::default();
         assert_eq!(listed(&history, prefs.cleared("F1")), [1, 2, 3]);
         let undo = prefs.clear("F1", &history).expect("missions to clear");
-        assert_eq!(undo, Undo { cmdr: "F1".into(), before: None });
+        assert_eq!(undo, Undo { cmdr: "F1".into(), before: None, through: Timestamp(200) });
         assert!(listed(&history, prefs.cleared("F1")).is_empty());
         assert_eq!(prefs.clear("F1", &history), None, "nothing new to clear");
         assert_eq!(MissionsPrefs::default().clear("F1", &[]), None, "nor in an empty history");
@@ -474,6 +499,15 @@ mod tests {
     }
 
     /// Undo takes back only the last Clear; Show them again brings back the whole history.
+    #[test]
+    fn stale_undo_preserves_a_later_history_cutoff() {
+        let mut prefs = MissionsPrefs::default();
+        let undo = prefs.clear("F1", &[ended(1, 100, MissionOutcome::Completed)]).unwrap();
+        prefs.clear("F1", &[ended(2, 200, MissionOutcome::Completed)]).unwrap();
+        prefs.undo(&undo);
+        assert_eq!(prefs.cleared("F1"), Some(Timestamp(200)));
+    }
+
     #[test]
     fn undo_and_show_them_again() {
         let mut history = vec![ended(1, 100, MissionOutcome::Completed)];
@@ -658,7 +692,7 @@ fn design_02b_04_mission_queue_and_history() {
         });
     };
     screen.settle(&mut draw);
-    for label in ["6 passengers", "expired", "1,234,567 Cr", "Complete — hand in", "Contract 20", "Clear", "95,231 Cr", "Record 03", "newest 40 of 42"] {
+    for label in ["6 passengers", "expired", "1,234,567 Cr", "Redirected · verify", "Contract 20", "Clear", "95,231 Cr", "Record 03", "newest 40 of 42"] {
         for _ in 0..65 {
             if screen.find(label).is_some() { break; }
             screen.scroll(240.0, 150.0, -182.0, &mut draw);
@@ -690,6 +724,27 @@ fn design_02b_04_mission_queue_and_history() {
 
 #[cfg(test)]
 #[test]
+fn redirected_passengers_keep_risk_and_partial_destination_visible() {
+    let mut gs = GameState::default();
+    gs.missions.active.insert(9, Mission {
+        id: 9, title: "Passenger diversion".into(), redirected: true,
+        passenger_count: Some(4), passenger_wanted: Some(true),
+        destination_station: Some("Vista Port".into()), ..Default::default()
+    });
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let spansh = nexus_spansh::Spansh::gen2(true, 1);
+    let src = Sources { db: None, spansh: &spansh, rt: rt.handle() };
+    let mut screen = crate::interaction::Screen::new(490., 850.);
+    let mut state = MissionsUi::default();
+    let mut prefs = MissionsPrefs::default();
+    screen.settle(|ui| { show(ui, &gs, &mut state, &mut prefs, &src); });
+    screen.rect("Redirected · verify");
+    screen.rect("wanted yes");
+    screen.rect("Vista Port · system unknown");
+}
+
+#[cfg(test)]
+#[test]
 fn design_02b_04_issuers_and_sourcing() {
     let mut gs = GameState::default();
     gs.location.star_pos = Some([0.0; 3]);
@@ -705,9 +760,13 @@ fn design_02b_04_issuers_and_sourcing() {
     let (mut state, mut prefs) = (MissionsUi::default(), MissionsPrefs::default());
     let mut screen = crate::interaction::Screen::new(1200.0, 620.0);
     screen.settle(|ui| { show(ui, &gs, &mut state, &mut prefs, &src); });
-    for label in ["6 / 14", "8/14 kills", "8/11 kills", "Objective complete", "wing", "Some offers are unknown"] {
+    for label in ["6 / 14", "8/14 kills", "8/11 kills", "Target count reached · verify", "wing", "Some offers are unknown"] {
         screen.rect(label);
     }
+    gs.missions.active.get_mut(&2).unwrap().expiry = Some(Timestamp(1));
+    screen.settle(|ui| { show(ui, &gs, &mut state, &mut prefs, &src); });
+    assert!(screen.find("8/14 kills").is_none());
+    screen.rect("expired");
     gs.missions.active.clear();
     gs.missions.active.insert(4, Mission {
         id: 4, name: "Mission_Collect".into(), title: "Supply gold".into(),

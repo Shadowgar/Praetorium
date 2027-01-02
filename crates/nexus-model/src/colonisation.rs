@@ -94,7 +94,6 @@ pub struct Claim {
     pub ts: Timestamp,
     pub beacon_deployed: bool,
     pub released: bool,
-    released_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -102,6 +101,8 @@ pub struct Colonisation {
     pub depots: BTreeMap<u64, Depot>,
     pub claims: Vec<Claim>,
     pending_contributions: BTreeMap<u64, BTreeMap<String, i64>>,
+    // A replay may contain a release before its claim or omit the original claim altogether.
+    last_release: BTreeMap<u64, Timestamp>,
 }
 
 impl Colonisation {
@@ -164,7 +165,10 @@ impl Colonisation {
     }
 
     pub fn on_claim(&mut self, c: &ev::ColonisationSystem, ts: Timestamp) -> bool {
-        if c.system_address == 0 || self.claims.iter().rev().any(|cl| cl.system_address == c.system_address && (!cl.released || cl.ts == ts)) {
+        if c.system_address == 0 || ts.is_zero()
+            || self.last_release.get(&c.system_address).is_some_and(|at| ts <= *at)
+            || self.claims.iter().rev().any(|cl| cl.system_address == c.system_address && (!cl.released || cl.ts == ts))
+        {
             return false;
         }
         self.claims.push(Claim {
@@ -173,24 +177,29 @@ impl Colonisation {
             ts,
             beacon_deployed: false,
             released: false,
-            released_at: None,
         });
         true
     }
 
     pub fn on_claim_release(&mut self, c: &ev::ColonisationSystem, ts: Timestamp) {
+        if c.system_address == 0 || ts.is_zero() {
+            return;
+        }
+        let latest = self.last_release.entry(c.system_address).or_insert(ts);
+        *latest = (*latest).max(ts);
         if let Some(claim) = self.claims.iter_mut().rev().find(|cl| cl.system_address == c.system_address && !cl.released && cl.ts <= ts) {
             claim.released = true;
-            claim.released_at = Some(ts);
         }
     }
 
     pub fn on_beacon(&mut self, c: &ev::ColonisationSystem, ts: Timestamp) {
-        if c.system_address == 0 {
+        if c.system_address == 0 || ts.is_zero()
+            || self.last_release.get(&c.system_address).is_some_and(|at| ts <= *at)
+        {
             return;
         }
         match self.claims.iter_mut().rev().find(|cl| cl.system_address == c.system_address) {
-            Some(claim) if claim.ts > ts || claim.released_at.is_some_and(|at| at >= ts) => {}
+            Some(claim) if claim.ts > ts => {}
             Some(claim) if !claim.released => claim.beacon_deployed = true,
             _ => self.claims.push(Claim {
                 system: c.star_system.clone(),
@@ -198,7 +207,6 @@ impl Colonisation {
                 ts,
                 beacon_deployed: true,
                 released: false,
-                released_at: None,
             }),
         }
     }
@@ -215,8 +223,37 @@ impl Colonisation {
 
     /// Your unfinished, up-to-date constructions (claimed or delivered to), most recently updated first.
     pub fn active_depots(&self, now: Timestamp) -> impl Iterator<Item = &Depot> {
-        let mut v: Vec<&Depot> = self.depots.values().filter(|d| !d.finished() && !d.is_stale(now) && self.involvement(d).is_yours()).collect();
+        let mut v: Vec<&Depot> = self.depots.values().filter(|d| !d.updated.is_zero() && d.updated <= now && !d.finished() && !d.is_stale(now) && self.involvement(d).is_yours()).collect();
         v.sort_by_key(|d| std::cmp::Reverse(d.updated));
         v.into_iter()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn release_survives_reordered_claims_and_beacons_without_hiding_later_involvement() {
+        let mut col = Colonisation::default();
+        let system = ev::ColonisationSystem { system_address: 45, ..Default::default() };
+        let mut depot = Depot { system_address: 45, colonisation_ship: true, ..Default::default() };
+        col.on_claim_release(&system, Timestamp(30));
+        col.on_claim_release(&system, Timestamp(20));
+        assert!(!col.on_claim(&system, Timestamp(25)));
+        col.on_beacon(&system, Timestamp(30));
+        assert_eq!(col.involvement(&depot), Involvement::Visited);
+        assert!(col.on_claim(&system, Timestamp(40)));
+        col.on_claim_release(&system, Timestamp(35));
+        assert_eq!(col.involvement(&depot), Involvement::Claimed);
+        col.on_claim_release(&system, Timestamp(50));
+        assert!(!col.on_claim(&system, Timestamp(45)));
+        assert_eq!(col.involvement(&depot), Involvement::Visited);
+        depot.my_contributions.insert("Steel".into(), 4);
+        assert_eq!(col.involvement(&depot), Involvement::Contributed);
+        depot.updated = Timestamp(60);
+        col.depots.insert(1, depot);
+        assert_eq!(col.active_depots(Timestamp(59)).count(), 0);
+        assert_eq!(col.active_depots(Timestamp(60)).count(), 1);
     }
 }

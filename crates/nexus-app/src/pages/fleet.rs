@@ -25,6 +25,7 @@ pub enum Tab {
 #[derive(Default)]
 pub struct FleetUi {
     pub selected: Option<u64>,
+    reveal_active: bool,
     pub tab: Tab,
     buy: BuyUi,
     plan: plan::PlanUi,
@@ -36,8 +37,50 @@ pub struct FleetUi {
 }
 
 impl FleetUi {
+    pub(crate) fn inspect_active(&mut self) {
+        self.tab = Tab::Ships;
+        // Follow the live selection until a specific stored ship is chosen.
+        self.selected = None;
+        self.reveal_active = true;
+    }
+
+    pub(crate) fn review_combat(&mut self, gs: &GameState) {
+        self.tab = Tab::Plan;
+        self.plan.review_combat(gs);
+    }
+
+    pub(crate) fn review_order(&mut self,order:&crate::refit::Order,gs:&GameState) {
+        self.tab=Tab::Buy;
+        self.buy=BuyUi {reset_scroll:true,mode:Mode::Build,max_age:Some(7),..Default::default()};
+        match order.shopping(gs) {
+            Ok((build,needs,source))=>{
+                self.buy.load(build,source,gs);
+                self.buy.needs=needs;
+                self.buy.review=Some((order.clone(),gs.events_applied));
+            }
+            Err(e)=>self.buy.error=Some(e),
+        }
+    }
+    pub(crate) fn update_traders(&mut self,ui:&Ui,gs:&GameState,db:Option<&nexus_galaxy::GalaxyDb>){
+        if self.tab!=Tab::Buy || !self.buy.review.as_ref().is_some_and(|(o,_)|o.journey.is_some()){return}
+        let st=&mut self.buy;
+        let key=gs.fleet.current().and_then(|ship|Some((gs.location.system_address,nexus_data::ships::known_pad_size(&ship.ship_type)?,gs.location.last_arrival)));
+        if key!=st.trader_key || gs.location.hyperspace || !gs.journal_arrival_in_session {
+            st.trader_job=Slot::default();
+            st.trader_key=None;
+        }
+        if st.trader_key.is_none() && !gs.location.hyperspace && gs.journal_arrival_in_session
+            && let (Some(db),Some(origin),Some((_,pad,_)))=(db.cloned(),gs.location.star_pos,key){
+            st.trader_key=key;
+            st.trader_job.run(ui.ctx(),move||Ok(crate::refit::trader_stops(&db,origin,pad)));
+        }
+        st.trader_job.tick_result();
+    }
+
     pub fn retire_commander_results(&mut self) {
         self.selected = None;
+        self.reveal_active = false;
+        self.plan.retire_ship_context();
         self.buy = BuyUi::default();
     }
 
@@ -97,6 +140,7 @@ impl FleetUi {
 pub enum FleetAction {
     /// Open Navigation with this system as the destination.
     PlotTo(String),
+    Workshop(String, Box<crate::refit::Order>),
 }
 
 /// What Where to buy looks for: one ship or module, or a whole build.
@@ -112,6 +156,9 @@ type Found = Result<Outcome, String>;
 
 /// Where to buy: one ship or module, or a build and its shopping list; the searches and what they found.
 struct BuyUi {
+    trader_job:Slot<Result<Vec<crate::refit::Stop>,String>>,
+    trader_key:Option<(u64,char,nexus_journal::Timestamp)>,
+    reset_scroll: bool,
     mode: Mode,
     /// One ship or module: what's typed, and what was picked.
     item_text: String,
@@ -122,6 +169,7 @@ struct BuyUi {
     one_request: Option<(Search, String)>,
     paste: String,
     error: Option<String>,
+    review: Option<(crate::refit::Order,u64)>,
     build: Option<Build>,
     /// Where the build came from: "pasted", or the ship's name.
     source: String,
@@ -148,6 +196,10 @@ impl Default for BuyUi {
             one_request: None,
             paste: String::new(),
             error: None,
+            trader_job:Slot::default(),
+            trader_key:None,
+            reset_scroll: false,
+            review: None,
             build: None,
             source: String::new(),
             needs: Vec::new(),
@@ -164,6 +216,7 @@ impl Default for BuyUi {
 
 impl BuyUi {
     fn load(&mut self, build: Build, source: String, gs: &GameState) {
+        self.review=None;
         self.needs = shopping::needs(&build, &gs.fleet);
         self.build = Some(build);
         self.source = source;
@@ -302,11 +355,17 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut FleetUi, media: &Catalogue, sp
 
 /// The ships and the selected one's loadout. Returns a ship whose "Plan changes" was clicked.
 fn ships_tab(ui: &mut Ui, gs: &GameState, st: &mut FleetUi, media: &Catalogue) -> Option<u64> {
+    st.selected = st.selected.filter(|id| gs.fleet.ships.contains_key(id));
     if gs.fleet.ships.is_empty() {
         empty(ui, icon::ROCKET, "No ships yet", "Your ships appear once the game records them: the one you fly when you start the game, the others when you open a shipyard.");
         return None;
     }
-    let selected = st.selected.or(gs.fleet.current_ship_id);
+    let reveal = std::mem::take(&mut st.reveal_active);
+    let scroll = |id: egui::Id| {
+        let area = egui::ScrollArea::vertical().id_salt(id);
+        if reveal { area.vertical_scroll_offset(0.) } else { area }
+    };
+    let selected = st.selected.or_else(|| gs.fleet.current().map(|ship| ship.id));
     let mut ships: Vec<&Ship> = gs.fleet.ships.values().collect();
     ships.sort_by(|a, b| (Some(b.id) == gs.fleet.current_ship_id).cmp(&(Some(a.id) == gs.fleet.current_ship_id)).then(b.total_value().cmp(&a.total_value())));
     let mut plan = None;
@@ -314,11 +373,12 @@ fn ships_tab(ui: &mut Ui, gs: &GameState, st: &mut FleetUi, media: &Catalogue) -
     // needs for long module names and engineering badges; in a narrower window the ships are pills above it.
     if ui.available_width() < 1050.0 {
         // The wrapped roster can itself exceed the viewport. Scroll it with the loadout.
-        egui::ScrollArea::vertical().id_salt("fleet-ships").auto_shrink([false, false]).show(ui, |ui| {
+        scroll(egui::Id::new("fleet-ships")).auto_shrink([false, false]).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
                 for s in &ships {
                     let name = if s.name.trim().is_empty() { s.type_name.clone() } else { s.name.clone() };
+                    let name = if Some(s.id) == gs.fleet.current_ship_id { format!("Active · {name}") } else { name };
                     if crate::widgets::pill(ui, selected == Some(s.id), &name).clicked() {
                         st.selected = Some(s.id);
                     }
@@ -326,7 +386,7 @@ fn ships_tab(ui: &mut Ui, gs: &GameState, st: &mut FleetUi, media: &Catalogue) -
             });
             ui.add_space(crate::widgets::GAP);
             if let Some(s) = selected.and_then(|id| gs.fleet.ships.get(&id))
-                && ship_detail(ui, media, s)
+                && ship_detail(ui, media, s, gs)
             {
                 plan = Some(s.id);
             }
@@ -337,7 +397,7 @@ fn ships_tab(ui: &mut Ui, gs: &GameState, st: &mut FleetUi, media: &Catalogue) -
         ui.vertical(|ui| {
             ui.set_width(330.0);
             ui.label(RichText::new(format!("{} ships · {}", ships.len(), short_credits(gs.fleet.total_value()))).font(display(16.0)).color(pal::gold()));
-            egui::ScrollArea::vertical().id_salt("shiplist").show(ui, |ui| {
+            scroll(egui::Id::new("shiplist")).show(ui, |ui| {
                 for s in &ships {
                     ship_tile(ui, gs, s, selected == Some(s.id), st);
                     ui.add_space(4.0);
@@ -346,9 +406,9 @@ fn ships_tab(ui: &mut Ui, gs: &GameState, st: &mut FleetUi, media: &Catalogue) -
         });
         ui.add_space(crate::widgets::GAP - ui.spacing().item_spacing.x);
         ui.vertical(|ui| {
-            egui::ScrollArea::vertical().id_salt(("fleet-loadout", selected)).auto_shrink([false, false]).show(ui, |ui| {
+            scroll(egui::Id::new(("fleet-loadout", selected))).auto_shrink([false, false]).show(ui, |ui| {
                 if let Some(s) = selected.and_then(|id| gs.fleet.ships.get(&id))
-                    && ship_detail(ui, media, s)
+                    && ship_detail(ui, media, s, gs)
                 {
                     plan = Some(s.id);
                 }
@@ -481,7 +541,18 @@ fn build_buttons(ui: &mut Ui, right_to_left: bool) -> Option<BuildButton> {
 }
 
 /// The selected ship's loadout. Returns true when "Plan changes" was clicked.
-fn ship_detail(ui: &mut Ui, media: &Catalogue, s: &Ship) -> bool {
+fn ship_detail(ui: &mut Ui, media: &Catalogue, s: &Ship, gs: &GameState) -> bool {
+    let status = match gs.fleet.current() {
+        Some(active) if active.id == s.id => "Active ship",
+        Some(_) => "Other ship",
+        None => "Active ship unconfirmed",
+    };
+    let recorded = if s.loadout_ts.is_zero() {
+        "Loadout time unknown".to_owned()
+    } else {
+        format!("Loadout recorded {}", s.loadout_ts.to_local_string("%Y-%m-%d %H:%M"))
+    };
+    ui.label(RichText::new(format!("{status} · Ship {} · {recorded}", s.id)).small().color(pal::dim()));
     let mut plan = false;
     card(ui, "Loadout", |ui| {
         let name = RichText::new(s.display_name()).font(display(22.0));
@@ -538,7 +609,7 @@ fn ship_detail(ui: &mut Ui, media: &Catalogue, s: &Ship) -> bool {
             widgets::facts(ui, &[
                 ("Hull value", short_credits(s.hull_value), pal::gold()),
                 ("Modules", short_credits(s.modules_value), pal::gold()),
-                ("Rebuy", short_credits(s.rebuy), pal::gold()),
+                ("Journal rebuy", if s.rebuy > 0 { crate::widgets::credits(s.rebuy) } else { "Unverified".into() }, pal::gold()),
             ]);
             ui.horizontal_wrapped(|ui| {
                 kv_inline(ui, "Loadout seen", if s.loadout_ts.is_zero() { "never".into() } else { s.loadout_ts.to_local_string("%d %b %Y") });
@@ -630,6 +701,23 @@ fn kv_inline(ui: &mut Ui, k: &str, v: String) {
 // Where to buy
 
 fn buy_tab(ui: &mut Ui, gs: &GameState, st: &mut BuyUi, spansh: &Spansh, rt: &tokio::runtime::Handle) -> Option<FleetAction> {
+    if let Some((order,seen))=&mut st.review && *seen!=gs.events_applied {
+        *seen=gs.events_applied;
+        // Refresh quantities after game evidence changes. Withdraw obsolete
+        // offers and never resubmit a search on the commander's behalf.
+        match order.shopping(gs) {
+            Ok((_,mut needs,notes))=>{
+                for n in &mut needs {
+                    if let Some(prev)=st.needs.iter().find(|p| p.symbol==n.symbol && p.count==n.count && p.had==n.had){
+                        n.buy=prev.buy;
+                    }
+                }
+                st.needs=needs;
+                st.source=notes;
+            }
+            Err(e)=>*st=BuyUi{mode:Mode::Build,error:Some(e),..Default::default()},
+        }
+    }
     let mut search_now = std::mem::take(&mut st.search) && st.build.is_some();
     let mut one_now = false;
     if std::mem::take(&mut st.autorun) {
@@ -647,12 +735,27 @@ fn buy_tab(ui: &mut Ui, gs: &GameState, st: &mut BuyUi, spansh: &Spansh, rt: &to
         }
     }
     let mut action = None;
-    egui::ScrollArea::vertical().id_salt("buy").auto_shrink([false, false]).show(ui, |ui| {
+    let mut scroll = egui::ScrollArea::vertical().id_salt("buy").auto_shrink([false, false]);
+    if std::mem::take(&mut st.reset_scroll) {scroll=scroll.vertical_scroll_offset(0.);}
+    scroll.show(ui, |ui| {
         widgets::segmented(ui, &mut st.mode, &[(Mode::One, "A ship or module"), (Mode::Build, "A whole build")]);
         ui.add_space(widgets::GAP);
         if st.mode == Mode::One {
             action = one_card(ui, gs, st, spansh, rt, one_now);
             return;
+        }
+        if let Some((order,_))=&st.review {
+            let stops=order.pending_workshops(gs);
+            if !stops.is_empty(){
+                ui.collapsing("Workshop route options",|ui|{
+                    footnote(ui,"Choose one workshop after sourcing. Check rank, permit, materials and experimental access first. Navigation previews the route.");
+                    ui.horizontal_wrapped(|ui|{
+                        for (name,system) in stops {
+                            if ui.button(format!("Plot to {name} · {system}")).clicked(){action=Some(FleetAction::Workshop(system,Box::new(order.clone())));}
+                        }
+                    });
+                });
+            }
         }
         let avail = ui.available_width();
         if avail >= 880.0 {
@@ -662,12 +765,12 @@ fn buy_tab(ui: &mut Ui, gs: &GameState, st: &mut BuyUi, spansh: &Spansh, rt: &to
                     build_card(ui, gs, st);
                 });
                 ui.add_space(widgets::GAP - ui.spacing().item_spacing.x);
-                ui.vertical(|ui| action = search_card(ui, gs, st, spansh, rt, search_now));
+                ui.vertical(|ui| if let Some(a)=search_card(ui, gs, st, spansh, rt, search_now){action=Some(a);});
             });
         } else {
             build_card(ui, gs, st);
             ui.add_space(widgets::GAP);
-            action = search_card(ui, gs, st, spansh, rt, search_now);
+            if let Some(a)=search_card(ui, gs, st, spansh, rt, search_now){action=Some(a);}
         }
     });
     action
@@ -689,6 +792,7 @@ fn build_card(ui: &mut Ui, gs: &GameState, st: &mut BuyUi) {
         &title,
         |ui| {
             change = widgets::button(ui, "Change").on_hover_text("Paste another build or pick another ship").clicked();
+            if st.review.is_some(){return;}
             if ui.button(format!("{} Coriolis", icon::ARROW_SQUARE_OUT)).on_hover_text("Open this build in coriolis.io: power, shields, jump range").clicked()
                 && let Some(url) = crate::export::coriolis_url(&loadout)
             {
@@ -701,8 +805,27 @@ fn build_card(ui: &mut Ui, gs: &GameState, st: &mut BuyUi) {
             }
         },
         |ui| {
-            let to_buy = st.needs.iter().filter(|n| n.selected_for_purchase()).count();
-            ui.label(RichText::new(format!("{to_buy} of {} to buy · from {}", st.needs.len(), st.source)).color(pal::dim()));
+            let to_buy = st
+                .needs
+                .iter()
+                .filter(|n| n.selected_for_purchase())
+                .count();
+            let (summary, detail) = st.source.split_once('\n').unwrap_or((&st.source, ""));
+            ui.label(
+                RichText::new(format!(
+                    "{to_buy} of {} to buy · from {summary}",
+                    st.needs.len()
+                ))
+                .color(pal::dim()),
+            );
+            if !detail.is_empty() {
+                ui.collapsing("Progress, materials and access", |ui| {
+                    ui.label(detail);
+                });
+            }
+            if st.review.is_some() {
+                footnote(ui,"Review remaining quantities. Check storage, transfer costs and access in game. Find stations sends the selected query to Spansh. No purchase or approval here.");
+            }
             if st.needs.iter().any(Need::retired) {
                 footnote(ui, shopping::RETIRED_BUILD_SCOPE);
             } else if to_buy == 0 && st.needs.iter().all(|n| n.had) {
@@ -886,6 +1009,25 @@ fn search_card(ui: &mut Ui, gs: &GameState, st: &mut BuyUi, spansh: &Spansh, rt:
         });
         ui.add_space(8.0);
         action = found(ui, &st.job, st.request.as_ref());
+        if let Some((order,_))=&st.review && order.journey.is_some(){
+            ui.collapsing("Combined itinerary · review stops",|ui|{
+                let stock=st.job.last.as_ref().and_then(|r|r.as_ref().ok()).zip(st.request.as_ref().map(|(q,_)|q));
+                if stock.is_none() && wanted>0 {ui.label("Use Find stations to include quoted purchases before the trader legs.");}
+                let traders=st.trader_job.last.as_ref().and_then(|v|v.as_ref().ok()).map_or(&[][..],Vec::as_slice);
+                if let Some((note,stops))=order.destinations(gs,traders,stock){
+                    let mut from=gs.location.star_pos.unwrap_or_default();
+                    for (i,s) in stops.iter().enumerate(){
+                        let distance=from.into_iter().zip(s.pos).map(|(a,b)|(a-b).powi(2)).sum::<f64>().sqrt();
+                        from=s.pos;
+                        ui.label(format!("{}. {} · {} · {:.1} ly · {}",i+1,s.name,s.system,distance,s.action));
+                        if ui.button(format!("Review leg {} to {} in Navigation",i+1,s.system)).clicked(){
+                            action=Some(FleetAction::PlotTo(s.system.clone()));
+                        }
+                    }
+                    footnote(ui,&note);
+                }else{ui.label("Refresh the intended ship and current location.");}
+            });
+        }
         ui.add_space(6.0);
         footnote(
             ui,
@@ -1029,10 +1171,11 @@ fn pad_word(pad: char) -> &'static str {
 
 /// The search's answer: the stations that sell everything, or the stops that cover it between them.
 fn outcome(ui: &mut Ui, out: &Outcome, q: &Search, from: &str) -> Option<FleetAction> {
+    footnote(ui,"Reported listings only. Confirm stock, price and docking before travelling.");
     let n = q.wanted.len();
     let all: Vec<usize> = (0..n).collect();
     if !out.one_stop.is_empty() {
-        let what = if n == 1 { format!("Nearest to {from} that sell {}", q.wanted[0].name) } else { format!("Nearest to {from} that sell all {n} selected items") };
+        let what = if n == 1 { format!("Listings near {from} for {}", q.wanted[0].name) } else { format!("Listings near {from} for all {n} selected items") };
         ui.label(RichText::new(what).font(display(size::HEADLINE)).color(pal::gold()));
         stats_line(ui, out, q);
         ui.add_space(6.0);
@@ -1046,7 +1189,7 @@ fn outcome(ui: &mut Ui, out: &Outcome, q: &Search, from: &str) -> Option<FleetAc
         empty(ui, icon::STOREFRONT, "No station found", &format!("Spansh knows no station near {from} that sells {what}{}. Try without the data-age limit, with fleet carriers, or from another system.", pad_clause(q)));
         return None;
     };
-    ui.label(RichText::new(format!("No station near {from} sells all {n} selected items")).font(display(size::HEADLINE)).color(pal::warn()));
+    ui.label(RichText::new(format!("No matching listing near {from} covers all {n} selected items")).font(display(size::HEADLINE)).color(pal::warn()));
     stats_line(ui, out, q);
     ui.add_space(6.0);
     let have: Vec<usize> = all.iter().copied().filter(|&i| first.sells(i)).collect();
@@ -1054,7 +1197,8 @@ fn outcome(ui: &mut Ui, out: &Outcome, q: &Search, from: &str) -> Option<FleetAc
     let mut rows = vec![Row { offer: first, items: have.clone(), distance: format!("{:.1} ly", first.distance_ly) }];
     if let Some(second) = &out.second {
         rows.push(Row { offer: second, items: rest.clone(), distance: format!("+{:.1} ly", second.distance_ly) });
-        let action = offers_table(ui, "buy-stops", &rows, q);
+        itinerary(ui,&rows,q);
+    let action = offers_table(ui, "buy-stops", &rows, q);
         ui.add_space(4.0);
         footnote(ui, &format!("Two stops: {} sells {} of the {n}, and {}, {:.1} ly further, the rest.", first.station, have.len(), second.station, second.distance_ly));
         arx_note(ui, &rows, q);
@@ -1068,6 +1212,7 @@ fn outcome(ui: &mut Ui, out: &Outcome, q: &Search, from: &str) -> Option<FleetAc
             None => nowhere.extend(q.wanted.get(*i).map(|w| w.name.as_str())),
         }
     }
+    itinerary(ui,&rows,q);
     let action = offers_table(ui, "buy-stops", &rows, q);
     ui.add_space(4.0);
     footnote(ui, &format!("{} sells {} of the {n}. No one station near it sells the rest, so the rows under it are the nearest seller of each other piece.", first.station, have.len()));
@@ -1079,6 +1224,23 @@ fn outcome(ui: &mut Ui, out: &Outcome, q: &Search, from: &str) -> Option<FleetAc
         footnote(ui, &format!("{} more weren't looked up one by one (at most {} are).", out.not_looked_up, shopping::SINGLES));
     }
     action
+}
+
+fn itinerary(ui:&mut Ui,rows:&[Row],q:&Search){
+    let mut stops:Vec<(&Offer,Vec<usize>)>=Vec::new();
+    for row in rows {
+        if let Some((_,items))=stops.iter_mut().find(|(s,_)|s.market_id!=0 && s.market_id==row.offer.market_id && s.system==row.offer.system){
+            items.extend(&row.items);
+        } else {stops.push((row.offer,row.items.clone()));}
+    }
+    stops.sort_by_key(|(_,items)|!items.iter().any(|&i|q.wanted[i].hull));
+    ui.collapsing("Review purchase order",|ui|{
+        for (i,(o,items)) in stops.iter().enumerate(){
+            let names=items.iter().map(|&k|format!("{} × {}",q.wanted[k].name,q.wanted[k].count)).collect::<Vec<_>>();
+            ui.label(format!("{}. {} · {} · {}",i+1,o.system,o.station,names.join(", ")));
+        }
+        footnote(ui,"Listed items only. Check the hull first, then modules, then engineering. Distances below use the original search legs.");
+    });
 }
 
 /// When none of the listed stations has a credit price for the hull: new hulls are sold for ARX
@@ -1303,11 +1465,13 @@ fn design_02b_03_ship_and_offer() {
     let mut st = FleetUi::default();
     let mut draw = |ui: &mut Ui| { ships_tab(ui, &gs, &mut st, &media); };
     screen.settle(&mut draw);
+    screen.whole("Active · Dawn");
     screen.click("Far Horizon", &mut draw);
     screen.settle(&mut draw);
     for width in [489.0, 715.0, 716.0, 717.0, 1049.0, 1050.0, 1051.0, 490.0] {
         screen.size.x = width;
         screen.settle(&mut draw);
+        screen.whole("Other ship · Ship 2");
         screen.whole("31.24 ly");
         screen.whole("Mass Manager");
         screen.whole("G5 Increased FSD Range");
@@ -1315,6 +1479,14 @@ fn design_02b_03_ship_and_offer() {
     screen.click("Copy build", &mut draw);
     assert_eq!(st.selected, Some(2));
     assert_eq!(screen.copied, ["synthetic build"]);
+    st.tab = Tab::Buy;
+    st.inspect_active();
+    assert!(matches!(st.tab, Tab::Ships) && st.selected.is_none());
+    screen.settle(|ui| { ships_tab(ui, &gs, &mut st, &media); });
+    screen.whole("Active ship · Ship 1");
+    gs.fleet.current_ship_id = Some(2);
+    screen.settle(|ui| { ships_tab(ui, &gs, &mut st, &media); });
+    screen.whole("Active ship · Ship 2");
 
     let mut q = Search::new(&[], None, Reference::System("Sol".into()), false, None);
     q.wanted.push(shopping::Wanted { symbol: "adder".into(), name: "Adder".into(), hull: true, count: 1 });
@@ -1405,4 +1577,21 @@ fn fleet_ships_bounded_scroll() {
         screen.rect("Survey vessel 01");
         assert_eq!(state.selected, Some(2));
     }
+}
+
+#[test]
+fn fitting_handoff_reviews_only_and_invalidates_on_hull_change() {
+    let (draft,_)=crate::refit::fixture_order();
+    let order=draft.fitting.unwrap();
+    let mut game=GameState::default();
+    let mut st=FleetUi::default();
+    st.buy.search=true;
+    st.buy.autorun=true;
+    st.review_order(&order,&game);
+    assert!(st.tab==Tab::Buy && st.buy.build.is_some() && st.buy.review.is_some());
+    assert!(!st.buy.search && !st.buy.autorun && st.buy.request.is_none());
+    assert!(st.buy.needs.iter().any(|n|n.symbol=="python" && n.buy));
+    game.fleet.ships.insert(2,Ship::new(2,"python"));
+    st.review_order(&order,&game);
+    assert!(st.buy.build.is_none() && st.buy.error.is_some());
 }

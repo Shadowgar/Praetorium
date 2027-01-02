@@ -266,6 +266,35 @@ fn has_generation_evidence(files: &Files<'_>) -> Result<bool, Error> {
     Ok(false)
 }
 
+// Older readers validate all three receipt-bound snapshots, even when the
+// active DB is compatible. Project only the isolated copy and re-seal changes.
+pub(super) fn project_fallback_receipt(base: &Files<'_>) -> Result<(), Error> {
+    let files = V3Files::new(base)?;
+    let mut receipt = files.read_receipt()?.ok_or_else(inconsistent_state)?;
+    files.verify_clean_staging(&receipt)?;
+    files.verify_artifacts(&receipt)?;
+    let snapshots = files.snapshots(&receipt)?;
+    let mut changed = false;
+    for (path, digest) in [
+        (&files.backup, &mut receipt.origin),
+        (&snapshots.retained, &mut receipt.retained),
+        (&snapshots.export, &mut receipt.export),
+    ] {
+        if digest.is_some() && alpha35::project(path)? {
+            *digest = Some(hash(path)?);
+            changed = true;
+        }
+    }
+    if changed {
+        if receipt.retained.is_some() {
+            compare(&snapshots.export, &snapshots.retained)?;
+        }
+        files.verify_artifacts(&receipt)?;
+        files.write_receipt(&receipt, true)?;
+    }
+    Ok(())
+}
+
 pub(super) fn startup(base: &Files<'_>) -> Result<Startup, Error> {
     let files = V3Files::new(base)?;
     let receipt = files.read_receipt()?.ok_or_else(inconsistent_state)?;

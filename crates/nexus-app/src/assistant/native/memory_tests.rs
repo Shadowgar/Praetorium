@@ -187,6 +187,7 @@ fn objective_mission_search_native_ask_matches_desktop_without_requests() {
     let answer = exchange.answer.as_ref().unwrap().as_ref().unwrap();
     assert!(answer.contains("903,300,000"), "{answer}");
     assert!(answer.contains("Community-recorded species") && answer.contains("40,000,000 Cr"));
+    assert!(answer.contains("Full catalog base estimate") && answer.contains("estimated base for species still listed"));
     assert!(answer.contains("Predicted species") && answer.contains("95,000,000 Cr only if first logged"));
     assert!(answer.contains("First-logged eligibility unknown"));
     for label in std::iter::once(mission.summary()).chain(mission.options()) {
@@ -640,4 +641,379 @@ fn objective_assessment_grammar_requires_the_whole_active_objective_request() {
             "{question}"
         );
     }
+}
+
+#[test]
+fn income_restatement_preserves_the_restricted_goal_and_accepted_destination() {
+    use crate::assistant::mission::{Context, Target};
+    let (model, mut memory) = crate::objectives::plan::mapping_fixture();
+    memory.objectives[0].draft = crate::objectives::goal::interpret("Maximize income without mining.").unwrap();
+    crate::objectives::populate_mission_fixture(&mut memory, false);
+    let mut service = AssistantService::default();
+    service.sync_scope(&AiSettings::default(), &model);
+    let context = Context { snapshot: Some((&memory, 1)), model: &model, live: true, plan: None, searches: None };
+    for target in [Target::Ask, Target::Objectives(memory.active)] {
+        service.submit_conversation("Maximize income".into(), target, context,
+            |_, _, _| panic!("existing commitment must stay local"));
+        assert!(service.objective_offer(&model, std::time::Instant::now()).is_none());
+        let text = service.exchanges.last().unwrap().answer.as_ref().unwrap().as_ref().unwrap();
+        assert!(text.contains("Fixture destination"), "{text}");
+    }
+    let input = crate::objectives::plan::fixture_input(&memory, 1, &model, true);
+    let before = memory.clone();
+    let mut routed = None;
+    service.submit_conversation("Can I earn more credits instead?".into(), Target::Ask,
+        Context { plan: Some(input), ..context }, |_, _, id| routed = id);
+    assert_eq!(routed, memory.active);
+    assert_eq!(memory, before);
+    assert!(input.recommendation(memory.active.unwrap()).is_none());
+    let other = crate::objectives::goal::interpret("Maximize income. Only mining.").unwrap();
+    assert!(!crate::objectives::goal::same_income_goal(&memory.objectives[0].draft, &other));
+}
+
+#[test]
+fn m301_compound_gameplay_and_explicit_work_do_not_become_private_lookups() {
+    use crate::assistant::mission::{Context, Target};
+    let (model, memory) = crate::objectives::plan::mapping_fixture();
+    let context = Context {
+        snapshot: Some((&memory, 1)),
+        model: &model,
+        live: true,
+        plan: None,
+        searches: None,
+    };
+    let mut service = AssistantService::default();
+    service.sync_scope(&AiSettings::default(), &model);
+    for text in [
+        "Research my mining objective and plan a mission for Tritium",
+        "Create an objective to engineer my distributor and find materials for this ship",
+        "Plan my engineering objective and compare materials for the distributor",
+    ] {
+        let mut routed = false;
+        service.submit_conversation(text.into(), Target::Ask, context, |_, _, _| routed = true);
+        assert!(routed, "{text}");
+    }
+    service.submit_conversation(
+        "Show mission context".into(),
+        Target::Ask,
+        context,
+        |_, _, _| panic!("local context"),
+    );
+    let text = service
+        .exchanges
+        .last()
+        .unwrap()
+        .answer
+        .as_ref()
+        .unwrap()
+        .as_ref()
+        .unwrap();
+    assert!(
+        text.contains("ships recorded") && text.contains("Held data") && text.contains("main fuel")
+    );
+    for text in [
+        "Create a mining mission for Tritium",
+        "Acquire 1,200 tonnes of Tritium and deliver it to my fleet carrier",
+    ] {
+        service.submit_conversation(text.into(), Target::Ask, context, |_, _, _| {
+            panic!("expected local draft")
+        });
+        let (offer, local) = service
+            .objective_offer(&model, std::time::Instant::now())
+            .unwrap();
+        assert!(local);
+        if text.starts_with("Acquire") {
+            assert_eq!(offer.draft.criterion, Criterion::Manual(1200));
+            assert!(offer.draft.title.contains("tritium to my fleet carrier"));
+            assert!(offer.draft.steps.iter().all(|s| !s.done));
+        } else {
+            let intent = crate::objectives::goal::IncomeIntent::from_draft(&offer.draft).unwrap();
+            assert_eq!(intent.commodity.as_deref(), Some("tritium"));
+            assert!(!intent.allows(crate::objectives::goal::IncomeDomain::Exobiology));
+        }
+        service.dismiss_objective_offer();
+    }
+    assert_eq!(memory.active, Some(1));
+    let order =
+        crate::objectives::goal::interpret("Acquire and deliver 200t of Tritium to Carrier A")
+            .unwrap();
+    assert_eq!(order.criterion, Criterion::Manual(200));
+    assert!(order.title.contains("Carrier A"));
+    assert!(crate::objectives::goal::interpret("Mine 0 t Tritium and deliver to Sol").is_err());
+    assert!(
+        crate::objectives::goal::interpret("Buy 10 t Gold and deliver to Sol or Achenar").is_err()
+    );
+}
+
+pub(crate) fn type11_model() -> Model {
+    let mut model = model_with_evidence(Some(200_000_000), true);
+    replay_line(
+        &mut model,
+        r#"{"timestamp":"2026-01-02T10:02:00Z","event":"Loadout","Ship":"lakonminer","ShipID":7,"MaxJumpRange":30.0,"Modules":[{"Slot":"PowerDistributor","Item":"Int_PowerDistributor_Size7_Class5","On":true,"Health":1.0,"Engineering":{"BlueprintName":"PowerDistributor_HighFrequency","Level":3,"Quality":1.0,"ExperimentalEffect":"special_powerdistributor_fast"}}]}"#,
+    );
+    replay_line(
+        &mut model,
+        r#"{"timestamp":"2026-01-02T10:03:00Z","event":"Materials","Raw":[],"Manufactured":[{"Name":"chemicalstorageunits","Count":283},{"Name":"chemicalmanipulators","Count":90},{"Name":"biotechconductors","Count":90}],"Encoded":[]}"#,
+    );
+    model
+}
+
+#[test]
+fn proposal_continuity_type11_alternatives() {
+    use crate::assistant::mission::{Context, Target};
+    let mut model = type11_model();
+    let (_, memory) = crate::objectives::plan::mapping_fixture();
+    let context = Context {
+        snapshot: Some((&memory, 1)),
+        model: &model,
+        live: true,
+        plan: None,
+        searches: None,
+    };
+    let mut svc = AssistantService::default();
+    svc.sync_scope(&AiSettings::default(), &model);
+    svc.submit_conversation("Help me engineer my Type-11 for mining. Check my current modules, engineers and materials. Calculate what I need, find feasible acquisition options, compare routes and prepare a mission for my approval.".into(),
+        Target::Ask, context, |_,_,_| panic!("expected native proposal"));
+    let original = svc.objective_offer.clone().unwrap();
+    assert!(original.current(&model));
+    let restored = crate::objectives::reopen_pending(original.clone());
+    svc.sending_draft = true;
+    let mut sent = false;
+    svc.submit_conversation(
+        "What alternatives do I have?".into(),
+        Target::Ask,
+        context,
+        |service, q, id| {
+            assert!(id.is_none());
+            assert!(service.plan_prompt(&q, false).is_none());
+            let prompt = service.plan_prompt(&q, true).unwrap();
+            assert!(prompt.len() <= nexus_ai::agent::MAX_QUESTION_BYTES);
+            for fact in [
+                "Charge Enhanced",
+                "G5",
+                "Retain Super Conduits",
+                "short",
+                "The Dweller",
+                "trader - give",
+                "Visit",
+            ] {
+                assert!(prompt.contains(fact), "{fact}: {prompt}");
+            }
+            let mut shortages = original
+                .explanation
+                .lines()
+                .filter(|line| line.contains(", short "));
+            let first = shortages.next().expect("itemized shortage");
+            assert!(prompt.contains(first));
+            assert!(shortages.all(|line| prompt.contains(line)));
+            assert!(
+                !prompt.contains(
+                    &memory
+                        .objective(memory.active.unwrap())
+                        .unwrap()
+                        .draft
+                        .title
+                )
+            );
+            service.record_native(&q, "Discussion".into(), vec![], std::time::Instant::now());
+            sent = true;
+        },
+    );
+    assert!(sent);
+    svc.retire_stale_mission(context, Target::Objectives(memory.active));
+    svc.stop();
+    svc.clear();
+    assert_eq!(svc.objective_offer.as_ref(), Some(&original));
+    let mut reopened = AssistantService::default();
+    reopened.sync_scope(&AiSettings::default(), &model);
+    assert!(reopened.sync_plan(&restored).is_none());
+    reopened.submit_conversation(
+        "Remind me of the proposed itinerary".into(),
+        Target::Ask,
+        context,
+        |_, _, _| panic!(),
+    );
+    assert!(
+        reopened
+            .exchanges
+            .last()
+            .unwrap()
+            .answer
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .contains(&original.explanation)
+    );
+    reopened.stage_native(
+        Some(
+            memory
+                .objective(memory.active.unwrap())
+                .unwrap()
+                .draft
+                .clone(),
+        ),
+        &model,
+    );
+    assert!(reopened.alternative.is_some());
+    assert_eq!(reopened.objective_offer.as_ref(), Some(&original));
+    replay_line(
+        &mut model,
+        r#"{"timestamp":"2026-01-02T10:04:00Z","event":"MaterialCollected","Category":"Raw","Name":"phosphorus","Count":2}"#,
+    );
+    assert!(!original.current(&model));
+    assert!(!reopened.alternative.as_ref().unwrap().current(&model));
+    reopened.recall_plan("Recall the proposal", &model);
+    let recalled = reopened.exchanges.last().unwrap().answer.as_ref().unwrap().as_ref().unwrap();
+    assert!(recalled.starts_with("Commander evidence changed"));
+    assert!(recalled.contains(&original.explanation));
+    reopened.replace_source();
+    assert!(reopened.objective_offer.is_none() && reopened.alternative.is_none());
+}
+
+#[test]
+fn m302_compound_ask_and_journal_recalculation() {
+    use crate::assistant::mission::{Context, Target};
+    use crate::objectives::assessment::AssessmentEvidence;
+    let mut model = model_with_evidence(Some(1000), true);
+    let loadout = r#"{"timestamp":"2026-01-02T10:02:00Z","event":"Loadout","Ship":"lakonminer","ShipID":7,"MaxJumpRange":30.0,"Modules":[{"Slot":"PowerDistributor","Item":"Int_PowerDistributor_Size7_Class5","On":true,"Health":1.0,"Engineering":{"BlueprintName":"PowerDistributor_HighFrequency","Level":3,"Quality":1.0}}]}"#;
+    let unmodified = loadout.replace(r#","Engineering":{"BlueprintName":"PowerDistributor_HighFrequency","Level":3,"Quality":1.0}"#, "");
+    replay_line(&mut model, &unmodified);
+    let answer=crate::ai_tools::engineering::proposal("What is the fastest way to engineer my distributor?",
+        AssessmentEvidence::capture(&model,true)).unwrap();
+    assert!(answer.0.contains("The Dweller") && answer.0.contains("Charge Enhanced") && answer.1.is_none());
+    let question = "Help me engineer my Type-11 for mining. Check my current modules, engineers and materials. Calculate what I need, find feasible acquisition options, compare routes and prepare a mission for my approval.";
+    let mut service = AssistantService::default();
+    service.sync_scope(&AiSettings::default(), &model);
+    let (_, memory) = crate::objectives::plan::mapping_fixture();
+    let original = memory.active.unwrap();
+    assert!(service.dispatch_native(question, &model, true, Some((&memory, 1))));
+    assert!(service.objective_offer(&model, std::time::Instant::now()).is_none());
+    replay_line(&mut model, r#"{"timestamp":"2026-01-02T10:03:00Z","event":"Materials","Raw":[],"Manufactured":[{"Name":"chemicalstorageunits","Count":283}],"Encoded":[]}"#);
+    let context = Context { snapshot: Some((&memory, 1)), model: &model, live: true, plan: None, searches: None };
+    service.submit_conversation(question.into(), Target::Ask, context, |_,_,_| panic!("must stay local"));
+    let answer = service.exchanges.last().unwrap().answer.as_ref().unwrap().as_ref().unwrap();
+    assert!(answer.contains("from G1") && answer.contains("Phosphorus") && answer.contains("The Dweller"),"{answer}");
+    assert_eq!(memory.active, Some(original));
+    let d = service.objective_offer(&model, std::time::Instant::now()).unwrap().0.draft.clone();
+    let saved = crate::objectives::reopen_engineering(d.clone());
+    let accepted = &saved.objective(saved.active.unwrap()).unwrap().draft;
+    assert_eq!(accepted, &d);
+    service.submit_conversation("Show mission progress".into(), Target::Ask,
+        Context { snapshot: Some((&saved, 2)), ..context }, |_,_,_| panic!("must stay local"));
+    assert!(service.exchanges.last().unwrap().answer.as_ref().unwrap().as_ref().unwrap().contains("from G1"));
+    let report = |model:&Model| crate::ai_tools::engineering::progress(accepted, AssessmentEvidence::capture(model,true)).unwrap();
+    replay_line(&mut model, &loadout.replace("10:02","10:03"));
+    assert!(report(&model).contains("from G4"));
+    replay_line(&mut model, &loadout.replace("10:02","10:03").replace("1.0}}]", "0.42}}]"));
+    assert!(report(&model).contains("from G3"));
+    replay_line(&mut model, r#"{"timestamp":"2026-01-02T10:04:00Z","event":"MaterialCollected","Category":"Raw","Name":"phosphorus","Count":2}"#);
+    assert!(report(&model).contains("held 2, allocate 2, short 3"));
+    replay_line(&mut model, r#"{"timestamp":"2026-01-02T10:05:00Z","event":"EngineerCraft","BlueprintName":"PowerDistributor_HighFrequency","Level":5}"#);
+    assert!(report(&model).contains("Await a new Loadout"));
+    replay_line(&mut model, &loadout.replace("10:02","10:06").replace(r#""Level":3"#,r#""Level":5,"ExperimentalEffect":"special_powerdistributor_fast""#));
+    assert!(report(&model).contains("confirms the target"));
+    replay_line(&mut model, &loadout.replace("10:02","10:07").replace("ID\":7","ID\":8"));
+    assert!(report(&model).contains("approved ship"));
+}
+
+#[test]
+fn integrated_mining_type11_reopens_and_replans() {
+    use nexus_data::fitting::{Plan,hull};
+    let mut model=model_with_evidence(Some(200_000_000),true);
+    let mut raw=Plan::stock(hull("lakonminer").unwrap()).to_loadout();
+    raw["ShipID"]=7.into();
+    raw["Rebuy"]=1_000_000.into();
+    raw["event"]="Loadout".into();
+    raw["timestamp"]="2026-01-02T10:02:00Z".into();
+    raw["ShipName"]="Test Prospector".into();
+    replay_line(&mut model,&raw.to_string());
+    replay_line(&mut model,r#"{"timestamp":"2026-01-02T10:03:00Z","event":"Materials","Raw":[],"Manufactured":[{"Name":"chemicalstorageunits","Count":283}],"Encoded":[]}"#);
+    let q="Optimize my Type-11 for mining and tell me the fastest way to complete the engineering.";
+    let mut svc=AssistantService::default();
+    svc.sync_scope(&AiSettings::default(),&model);
+    assert!(svc.dispatch_native(q,&model,true,None));
+    let text=svc.exchanges.last().unwrap().answer.as_ref().unwrap().as_ref().unwrap().clone();
+    let proposal=svc.objective_offer(&model,std::time::Instant::now()).unwrap_or_else(||panic!("{text}")).0.draft.clone();
+    let recalled = crate::objectives::reopen_pending(svc.objective_offer.clone().unwrap());
+    assert_eq!(recalled.pending_plan.as_ref().unwrap().offer.draft, proposal);
+    assert!(text.contains("Verify") && text.contains("access") && text.contains("Weapon recharge"),"{text}");
+    let saved=crate::objectives::reopen_engineering(proposal);
+    let draft=&saved.objective(saved.active.unwrap()).unwrap().draft;
+    let order=draft.fitting.as_ref().unwrap();
+    let before=order.itinerary(model.active().unwrap()).unwrap();
+    replay_line(&mut model,r#"{"timestamp":"2026-01-02T10:04:00Z","event":"MaterialCollected","Category":"Raw","Name":"phosphorus","Count":2}"#);
+    let after=order.itinerary(model.active().unwrap()).unwrap();
+    assert_ne!(before,after,"{after}");
+    replay_line(&mut model,r#"{"timestamp":"2026-01-02T10:04:15Z","event":"MaterialTrade","Paid":{"Category":"Manufactured","Material":"chemicalstorageunits","Quantity":6},"Received":{"Category":"Manufactured","Material":"chemicalprocessors","Quantity":1}}"#);
+    assert_eq!(model.active().unwrap().inventory.materials.count("chemicalprocessors"),1);
+    assert_eq!(model.active().unwrap().inventory.materials.count("chemicalstorageunits"),277);
+    replay_line(&mut model,r#"{"timestamp":"2026-01-02T10:04:30Z","event":"ModuleBuy","ShipID":7,"BuyPrice":1250,"BuyItem":"int_refinery_size1_class1"}"#);
+    assert!(order.itinerary(model.active().unwrap()).unwrap().contains("Loadout"));
+    raw["timestamp"]="2026-01-02T10:04:45Z".into();
+    replay_line(&mut model,&raw.to_string());
+    assert!(order.itinerary(model.active().unwrap()).unwrap().contains("1250 Cr"));
+    assert!(!order.confirmed(&draft.steps,model.active().unwrap()));
+    replay_line(&mut model,r#"{"timestamp":"2026-01-02T10:05:00Z","event":"EngineerCraft","BlueprintName":"PowerDistributor_HighFrequency","Level":3}"#);
+    assert!(order.itinerary(model.active().unwrap()).unwrap().contains("Loadout"));
+    assert!(!order.confirmed(&draft.steps,model.active().unwrap()));
+}
+
+#[test]
+fn acquisition_chain_fits_roles_and_requires_pin_access(){
+    use nexus_data::fitting::{Plan,hull};
+    for (ship,role) in [("python","hauling"),("anaconda","exploration"),("asp","exobiology"),("python","combat"),("anaconda","multirole"),("python","mining")]{
+        let mut model=model_with_evidence(Some(900_000_000),true);
+        let mut raw=Plan::stock(hull(ship).unwrap()).to_loadout();
+        raw["ShipID"]=7.into();
+        raw["Rebuy"]=1_000_000.into();
+        raw["event"]="Loadout".into();
+        raw["timestamp"]="2026-01-02T10:02:00Z".into();
+        replay_line(&mut model,&raw.to_string());
+        let q=format!("optimize my current ship for {role} and engineer it");
+        let gs=model.active_mut().unwrap();
+        let d=crate::refit::Order::role_order(gs,&q).unwrap_or_else(|e|panic!("{ship} {role} {e}"));
+        let order=d.fitting.as_ref().unwrap();
+        assert!(crate::refit::Order::role_order(gs,&format!("{q} under 100 Cr")).is_err());
+        assert!(crate::refit::Order::role_order(gs,&format!("{q} in 45 minutes")).is_err());
+        let text=order.itinerary(gs).unwrap();
+        assert!(text.contains("Remote eligibility unconfirmed"),"{text}");
+        assert!(!order.remote_only(gs));
+        if role=="exploration"{
+            let (name,_)=order.pending_workshops(gs).remove(0);
+            let e=nexus_data::engineering::engineer_by_name(&name).unwrap();
+            let q=format!("{q}. i have pinned increased fsd range with {}",name.to_lowercase());
+            let pinned=crate::refit::Order::role_order(gs,&q).unwrap().fitting.unwrap();
+            assert!(!pinned.remote_only(gs));
+            gs.cmdr.engineers.insert(e.id,nexus_model::commander::EngineerStatus{id:e.id,name,progress:"Unlocked".into(),rank:Some(5),rank_progress:None});
+            assert!(pinned.remote_only(gs),"{:?}",pinned.itinerary(gs));
+            assert!(pinned.pending_workshops(gs).is_empty());
+            gs.cmdr.last_login=nexus_journal::Timestamp(gs.cmdr.last_login.0+1);
+            assert!(!pinned.remote_only(gs));
+        }
+    }
+}
+
+#[test]
+fn acquisition_chain_transfer_requires_destination_storage(){
+    let mut model=model_with_evidence(Some(1_000_000),true);
+    let gs=model.active_mut().unwrap();
+    gs.location.docked=true;
+    gs.location.station=Some(Default::default());
+    gs.location.station.as_mut().unwrap().market_id=70;
+    let request=r#"{"timestamp":"2026-01-02T10:02:00Z","event":"FetchRemoteModule","StoredItem":"$int_refinery_size2_class1_name;","StorageSlot":3,"TransferCost":500,"TransferTime":120}"#;
+    replay_line(&mut model,request);
+    replay_line(&mut model,request);
+    let key="int_refinery_size2_class1";
+    let gs=model.active().unwrap();
+    let pending=gs.fleet.pending_transfer(key).unwrap();
+    assert_eq!(pending.expected.unwrap().0,pending.requested.0+120);
+    assert_eq!(gs.fitting_expenses.len(),1);
+    let snapshot=r#"{"timestamp":"2026-01-02T10:05:00Z","event":"StoredModules","MarketID":70,"StarSystem":"Fixture","Items":[{"Name":"int_refinery_size2_class1","StorageSlot":3,"MarketID":70,"InTransit":false}]}"#;
+    replay_line(&mut model,&snapshot.replace("70","71"));
+    assert!(model.active().unwrap().fleet.pending_transfer(key).is_some());
+    replay_line(&mut model,&snapshot.replace("false","true"));
+    assert!(model.active().unwrap().fleet.pending_transfer(key).is_some());
+    replay_line(&mut model,&snapshot.replace("10:05","10:06"));
+    assert!(model.active().unwrap().fleet.pending_transfer(key).is_none());
 }

@@ -67,16 +67,46 @@ impl ObjectiveFacts {
     fn first_organic_sale(&mut self, sale: &ev::SellOrganicData, at: Timestamp) -> bool {
         let mut hash = DefaultHasher::new();
         sale.market_id.hash(&mut hash);
-        for sample in &sale.bio_data {
-            (&sample.genus, &sample.species, &sample.variant, sample.value, sample.bonus).hash(&mut hash);
-        }
+        // The same receipt can replay with a different row order or display language.
+        // Keep multiplicity and use localized names only when the journal omits a symbol.
+        let mut rows = sale.bio_data.iter().map(|sample| {
+            let species = if sample.species.is_empty() {
+                sample.species_localised.as_deref().unwrap_or_default()
+            } else { &sample.species };
+            (&sample.genus, species, sample.variant.as_deref().unwrap_or_default(), sample.value, sample.bonus)
+        }).collect::<Vec<_>>();
+        rows.sort_unstable();
+        rows.hash(&mut hash);
         self.organic_sales.insert((at, hash.finish()))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Liability {
+    pub faction: String,
+    pub offense: String,
+    pub location: String,
+    pub at: Timestamp,
+    pub bounty: bool,
+    pub incurred: i64,
+    pub remaining: i64,
+}
+
+impl Liability {
+    pub fn label(&self) -> String {
+        let amount = nexus_data::names::group_unsigned(self.remaining as u64);
+        format!("{} · {} Cr · {} · {} · {} · {}", if self.bounty {"Bounty"} else {"Fine"},
+            amount, self.faction, self.offense, self.location, self.at)
     }
 }
 
 /// Everything Elite Nexus knows about one commander.
 #[derive(Debug, Clone, Default)]
 pub struct GameState {
+    /// A journal observation, never proof that a boost is still available.
+    pub jet_cone_observation: Option<(Timestamp, f64)>,
+    /// Physical body or fallback DSS observation on this leg, never a live coordinate.
+    pub survey_reference: Option<(u64, u32, Timestamp)>,
     pub cmdr: Commander,
     pub location: Location,
     pub status: Option<Arc<Status>>,
@@ -95,10 +125,27 @@ pub struct GameState {
     pub squadron_carrier: Carrier,
     pub colonisation: Colonisation,
     pub history: History,
+    /// Gross fitting expenses and the last equipment mutation. A missing cost
+    /// cannot establish that an approved ceiling was respected.
+    pub fitting_expenses: Vec<(Timestamp, Option<u64>, Option<u64>)>,
+    /// Most recent historical collection or reward by symbol, for local planning.
+    pub material_sources: BTreeMap<String,(Timestamp,String,[f64;3],String,bool)>,
+    pub fitting_changed: Timestamp,
+    /// An accepted Loadout must follow the mutation in journal order, even on a timestamp tie.
+    pub awaiting_loadout: bool,
+    pub fitting_purchase: Option<(Timestamp,String,Option<u64>)>,
+    pub purchased_hulls: Vec<(Timestamp,u64,Option<u64>)>,
     pub bgs: Bgs,
     pub session: Session,
+    pub financial: crate::finance::FinancialScope,
     pub nav_route: Vec<RouteHop>,
     pub nav_route_revision: u64,
+    /// Immutable admitted record, before progression consumes the origin and reached stops.
+    pub route_record: Option<Arc<nexus_journal::companion::NavRouteFile>>,
+    pub route_clear_at: Option<Timestamp>,
+    /// A journal plot announcement without a matching NavRoute.json yet.
+    pub route_pending_at: Option<Timestamp>,
+    pub route_missing_positions: Vec<usize>,
     pub market: Option<Arc<MarketFile>>,
     pub outfitting: Option<Arc<OutfittingFile>>,
     pub shipyard: Option<Arc<ShipyardFile>>,
@@ -116,28 +163,48 @@ pub struct GameState {
     pub at_main_menu: bool,
     pub journal_login_in_session: bool,
     pub journal_arrival_in_session: bool,
+    pub departure: Option<String>,
+    pub liabilities: Vec<Liability>,
     pub legal_state: Option<String>,
     // Retain provenance only for commodities whose observed hold consists entirely of refined cargo.
     refined_cargo: BTreeMap<String, i64>,
+    // Homogeneous purchase lots only (quantity, unit price). Never infer ownership from carrier balances.
+    purchased_cargo: BTreeMap<String, (i64, i64)>,
     // Rebuild from journal replay and scope to this commander, system and body.
     scan_alert_reasons: HashSet<(u64, u32, Interest)>,
-    depot_docking_in_scope: bool,
+    journal_docking_in_scope: bool,
     prev_flags: u32,
+    defensive_status: Option<(Timestamp, u32)>,
+    /// Latest live target snapshot only. No carry-forward of fields between scan stages.
+    pub ship_target: Option<(Timestamp, Box<ev::ShipTargeted>)>,
+    attack_warning: Option<Timestamp>,
     pending_star_class: Option<(String, String)>,
+    pending_star_address: Option<u64>,
+    /// StartJump class paired with a matching FSDJump. Never a primary-body scan.
+    arrival_classes: BTreeMap<u64,(String,String,Timestamp)>,
+    jump_started: Timestamp,
     last_carrier_ride: Timestamp,
     passenger_death: bool,
 }
 
 impl GameState {
+    /// Status can report docking before the journal identifies the new station.
+    pub fn journal_docked(&self) -> bool {
+        self.location.docked && self.journal_docking_in_scope
+    }
+
     /// Sample list whose ownership does not rely on a provisional commander name.
     pub fn objective_sample_records(&self) -> Option<&[crate::exobio::BioRecord]> {
         (!self.objective_facts.inherited_samples).then_some(self.exobio.unsold.as_slice())
     }
 
+    /// Estimate of listed samples only. An empty projection cannot prove a
+    /// zero balance across missing journals, partial sales or a manual clear.
     pub fn objective_sample_estimate(&self) -> Option<i64> {
         self.objective_sample_records()
             .filter(|_| self.exobio.doubtful_sales().next().is_none())
             .map(|_| self.exobio.unsold_value())
+            .filter(|value| *value > 0)
     }
 
     pub fn apply_header(&mut self, h: &ev::Fileheader) {
@@ -161,7 +228,22 @@ impl GameState {
         )
     }
 
+    fn record_material_source(&mut self,symbol:&str,ts:Timestamp,reward:bool){
+        let loc=&self.location;
+        if !self.journal_arrival_in_session || loc.hyperspace || ts<loc.last_arrival || loc.system.is_empty()
+            || symbol.is_empty() || symbol.len()>96 {return}
+        let Some(pos)=loc.star_pos else{return};
+        let key=symbol.to_ascii_lowercase();
+        if self.material_sources.get(&key).is_some_and(|v|v.0>=ts){return}
+        let place=if reward {loc.station.as_ref().map(|s|s.name.clone())}else{loc.body.clone()};
+        self.material_sources.insert(key,(ts,loc.system.clone(),pos,place.unwrap_or_default(),reward));
+    }
+
     fn money(&mut self, ts: Timestamp, cat: LedgerCategory, amount: i64, note: impl Into<String>) {
+        self.money_for(ts,cat,amount,note,crate::finance::Purpose::Standard);
+    }
+
+    fn money_for(&mut self, ts: Timestamp, cat: LedgerCategory, amount: i64, note: impl Into<String>, purpose: crate::finance::Purpose) {
         if amount == 0 {
             return;
         }
@@ -170,20 +252,46 @@ impl GameState {
         } else {
             self.history.ledger(ts, cat, amount, note);
         }
-        self.cmdr.credits += amount;
-        self.history.credit_adjusted_at = Some(ts);
-        if cat != LedgerCategory::Transfer {
+        if let Some(entry) = self.history.ledger.last_mut() { entry.purpose = purpose; }
+        // A late transaction remains in the ledger, but a later absolute
+        // observation already includes it. Do not debit the balance twice.
+        if ts >= self.history.credit_observed_at {
+            self.cmdr.credits = self.cmdr.credits.saturating_add(amount);
+            self.history.credit_adjusted_at = Some(ts.max(self.history.credit_adjusted_at.unwrap_or_default()));
+        }
+        if cat != LedgerCategory::Transfer && self.session.active() && ts >= self.session.start {
             self.session.record_money(amount);
         }
     }
 
+    /// Ship inventory supported by matching refinery events, excluding mixed provenance.
+    pub fn refined_holding(&self, symbol: &str) -> Option<i64> {
+        self.refined_cargo.get(symbol).copied().filter(|qty| *qty>0 && self.inventory.cargo.count(symbol)==*qty)
+    }
+
+    fn clean_manifest(&self, symbol: &str, ts: Timestamp) -> bool {
+        let cargo = &self.inventory.cargo;
+        self.aboard().is_some() && !self.location.in_srv && !self.session.start.is_zero()
+            && cargo.accepts(ts) && !cargo.transfer_pending() && cargo.updated >= self.session.start.max(self.fleet.measurements.since)
+            && cargo.items.iter().filter(|i| i.symbol == symbol)
+                .all(|i| i.mission_id.is_none() && i.stolen == 0 && i.count > 0)
+    }
+
     fn check_refined_cargo(&mut self) {
+        self.purchased_cargo.retain(|symbol, (qty, _)| *qty > 0 && !self.inventory.cargo.transfer_pending()
+            && self.inventory.cargo.count(symbol) == *qty && self.inventory.cargo.items.iter()
+                .filter(|i| i.symbol == *symbol).all(|i| i.mission_id.is_none() && i.stolen == 0));
         self.refined_cargo.retain(|symbol, tonnes| self.inventory.cargo.count(symbol) == *tonnes);
     }
 
     /// Available trade capital once an absolute commander balance has been observed.
     pub fn trade_capital(&self) -> Option<i64> {
         self.history.credit_samples.last().map(|_| self.cmdr.credits.max(0))
+    }
+
+    pub fn recorded_arrival_class(&self) -> Option<&str> {
+        let (name,class,_)=self.arrival_classes.get(&self.location.system_address)?;
+        (name.eq_ignore_ascii_case(&self.location.system) && !class.is_empty()).then_some(class)
     }
 
     /// The game is running: it hasn't closed (`Shutdown`), nor ended without one (`game_gone`).
@@ -205,12 +313,58 @@ impl GameState {
         }
     }
 
+    /// Original plotted indices confirmed by a subsequent ship jump. The
+    /// departure row is not a visit. Repeated names require separate arrivals.
+    pub fn route_visits(&self) -> Vec<usize> {
+        let mut visits = Vec::new();
+        let Some(record) = self.route_record.as_ref().filter(|r|
+            !r.timestamp.is_zero() && self.route_clear_at.is_none() && r.route.len() > 1)
+        else { return visits };
+        let mut start = 1;
+        let first = self.history.jumps.partition_point(|j| j.ts <= record.timestamp);
+        for jump in &self.history.jumps[first..] {
+            if start == record.route.len() { break; }
+            if jump.carrier || jump.address == 0 || jump.ts <= record.timestamp { continue; }
+            if let Some(i) = record.route[start..].iter().position(|h|
+                h.system_address == jump.address && h.star_system.eq_ignore_ascii_case(&jump.system))
+            {
+                visits.push(start + i);
+                start += i + 1;
+            }
+        }
+        visits
+    }
+
     /// The plotted route still ahead. The system it was plotted from is dropped when the route arrives, and arrivals
     /// take the systems up to the one reached off it; read again mid-route (after a restart), the route still holds
     /// the systems behind, so everything after the current one is ahead.
     pub fn route_remaining(&self) -> &[RouteHop] {
-        let start = self.nav_route.iter().position(|h| h.system_address == self.location.system_address).map_or(0, |i| i + 1);
+        let here = |hop: &RouteHop| self.location.system_address != 0
+            && hop.system_address == self.location.system_address
+            && !self.location.system.is_empty()
+            && hop.star_system.eq_ignore_ascii_case(&self.location.system);
+        // A consumed arrival and a later return can share both name and address.
+        if let Some(record) = &self.route_record
+            && let Some(i) = record.route.len().checked_sub(self.nav_route.len() + 1)
+            && here(&record.route[i])
+        {
+            return &self.nav_route;
+        }
+        let start = self.nav_route.iter().position(here).map_or(0, |i| i + 1);
         &self.nav_route[start..]
+    }
+
+    /// The current leg is independent of plotted-route exhaustion and target selection.
+    pub fn approaching(&self) -> Option<(&str, &str, &'static str)> {
+        if self.location.hyperspace {
+            return self.jumping_to().map(|(name, class)| (name, class, "In transit"));
+        }
+        self.route_remaining().first().map(|hop| (hop.star_system.as_str(), hop.star_class.as_str(), "Arrival"))
+    }
+
+    pub fn neutron_warning(&self) -> Option<(&str, Timestamp)> {
+        let (system, class) = self.jumping_to()?;
+        (class == "N" && !self.game_closed).then_some((system, self.jump_started))
     }
 
     /// In hyperspace: the system being jumped to and its star class (`StartJump`).
@@ -239,21 +393,99 @@ impl GameState {
         self.feed.push_back(FeedItem { ts, event: event.to_string(), text });
     }
 
+    fn route_evidence_at(&self) -> Timestamp {
+        self.route_pending_at.or(self.route_clear_at)
+            .or_else(|| self.route_record.as_ref().map(|r| r.timestamp)).unwrap_or_default()
+    }
+
+    fn retire_route(&mut self) {
+        self.route_record = None;
+        self.route_missing_positions.clear();
+        self.route_clear_at = None;
+        self.route_pending_at = None;
+        self.nav_route.clear();
+        self.nav_route_revision = self.nav_route_revision.wrapping_add(1);
+    }
+
     /// Applies one journal event.
     pub fn apply(&mut self, ctx: &EventCtx<'_>, event: &Event, alerts: &mut Alerts) {
         let ts = ctx.ts;
+        if self.financial.duplicate(ctx) { return; }
+        // A re-read final leg must not increment distance or overwrite a newer arrival.
+        if !ts.is_zero() && match event {
+            Event::FSDJump(a) => ts < self.location.last_arrival || ts < self.jump_started
+                || (ts == self.location.last_arrival && a.star_system == self.location.system),
+            Event::StartJump(s) if s.jump_type == "Hyperspace" =>
+                ts < self.location.last_arrival || ts < self.jump_started,
+            _ => false,
+        } { return; }
         let old_ship = self.fleet.current_ship_id;
-        self.last_event = ts;
+        if matches!(ctx.name, "ModuleBuy"|"ModuleSell"|"ModuleStore"|"ModuleSwap"|"ModuleRetrieve"|"EngineerCraft"|"EngineerLegacyConvert"|"ShipyardSwap"|"ShipyardNew"|"ModuleBuyAndStore"|"MassModuleStore"|"ShipyardBuy") {
+            self.fitting_changed = self.fitting_changed.max(ts);
+            self.awaiting_loadout = true;
+        }
+        let expense = match event {
+            Event::ShipyardBuy(b) => {
+                let price=serde_json::from_str::<serde_json::Value>(ctx.line).ok().and_then(|v|v["ShipPrice"].as_u64());
+                self.fitting_purchase=Some((ts,b.ship_type.to_ascii_lowercase(),price));
+                None
+            }
+            Event::ShipyardNew(n) => {
+                if let Some((at,hull,price))=self.fitting_purchase.take()
+                    && hull.eq_ignore_ascii_case(&n.ship_type) && (0..=600).contains(&ts.0.saturating_sub(at.0)) {
+                    self.purchased_hulls.push((at,n.new_ship_id,price));
+                }
+                None
+            }
+            Event::LoadGame(_) | Event::ShipyardSwap(_) => { self.fitting_purchase=None; None }
+            Event::ModuleBuy(m) | Event::ModuleBuyAndStore(m) => Some((m.ship_id.or(old_ship),m.buy_price)),
+            Event::ModuleRetrieve(m) | Event::ModuleStore(m) => Some((m.ship_id.or(old_ship),m.cost)),
+            _ => None,
+        };
+        if let Some((id,cost))=expense {
+            self.fitting_expenses.push((ts,id,cost.and_then(|n| u64::try_from(n).ok())));
+        }
+        if let Event::ShipTargeted(target) = event
+            && ts >= self.last_event && self.ship_target.as_ref().is_none_or(|(at, _)| ts >= *at)
+        {
+            self.ship_target = (ctx.live && target.target_locked && self.in_own_main_ship()
+                && self.journal_arrival_in_session && !self.location.hyperspace
+                && ts >= self.location.last_arrival.max(self.session.start) && ts > self.fleet.measurements.since)
+                .then(|| (ts, target.clone()));
+        }
+        if matches!(ctx.name, "StartJump" | "SupercruiseEntry" | "SupercruiseExit" | "Embark"
+            | "JoinACrew" | "LaunchSRV" | "LaunchFighter" | "Bounty" | "FactionKillBond" | "CapShipBond")
+        {
+            self.ship_target = None;
+        }
+        if ctx.name == "UnderAttack" && ctx.live && alerts.enabled
+            && self.in_own_main_ship() && !self.location.hyperspace
+            && ts >= self.last_event.max(self.session.start) && ts > self.fleet.measurements.since
+            && (0..=30).contains(&Timestamp::now().secs_since(ts))
+            && self.attack_warning.is_none_or(|at| ts.secs_since(at) >= 20)
+            && serde_json::from_str::<serde_json::Value>(ctx.line).ok()
+                .is_some_and(|row| row["Target"].as_str() == Some("You"))
+        {
+            self.attack_warning = Some(ts);
+            alerts.push(Alert::new(ts, AlertKind::Combat, Priority::Critical, "Under attack").speak("Under attack."));
+        }
+        self.last_event = self.last_event.max(ts);
         self.events_applied += 1;
         // A session's time runs to each of its lines (not to a new game's first lines: the last session may have ended in
         // a crash, which writes nothing).
         if !matches!(event, Event::LoadGame(_) | Event::Fileheader(_)) {
             self.history.played(ts);
         }
+        if matches!(ctx.name, "Location" | "LoadGame" | "Docked" | "SupercruiseEntry" | "FSDJump" | "StartJump" | "CarrierJump" | "Died" | "Shutdown") {
+            self.departure = None;
+        }
         match event {
             Event::Fileheader(h) => {
                 // A journal's first part: the game has just started, so any session before it is over.
                 if h.part <= 1 {
+                    self.location.hyperspace = false;
+                    self.jump_started = Timestamp::default();
+                    self.pending_star_class = None;
                     self.history.logout();
                 }
                 self.apply_header(h)
@@ -265,16 +497,21 @@ impl GameState {
                 }
             }
             Event::LoadGame(l) => {
+                self.location.hyperspace = false;
+                self.pending_star_class = None;
+                self.jump_started = Timestamp::default();
                 self.fleet.select_ship(None, ts);
                 self.fleet.left_at = None;
                 self.refined_cargo.clear();
+                self.purchased_cargo.clear();
                 self.mining.end_session();
-                self.depot_docking_in_scope = false;
+                self.journal_docking_in_scope = false;
                 self.cmdr.on_load_game(l, ts);
                 self.journal_login_in_session = true;
                 self.exploration.set_odyssey(l.odyssey.unwrap_or(false));
                 self.fleet.on_load_game(l, ts);
                 self.session = Session::start(ts, self.cmdr.credits);
+                self.financial.start(l.credits, self.history.ledger.len(), self.history.deeds.len());
                 if let Some(credits) = l.credits {
                     self.history.credit_sample(ts, credits);
                 }
@@ -301,6 +538,8 @@ impl GameState {
                 self.feed(ts, "LoadGame", message);
             }
             Event::Shutdown(_) => {
+                self.location.hyperspace = false;
+                self.pending_star_class = None;
                 self.session.end = Some(ts);
                 self.game_closed = true;
                 self.history.logout();
@@ -402,9 +641,11 @@ impl GameState {
 
             // ---------------------------------------------------------------- travel
             Event::Location(a) => {
-                self.depot_docking_in_scope = a.docked == Some(true);
+                self.pending_star_class = None;
+                self.journal_docking_in_scope = a.docked == Some(true);
                 self.journal_arrival_in_session = !a.star_system.is_empty();
                 self.location.on_arrival(a, ts, ArrivalKind::Location);
+                self.reference_location(ts);
                 self.ship_follows(a, false);
                 self.history.visit(a.system_address, &a.star_system, a.star_pos, ts);
                 self.exobio.on_system(a.system_address);
@@ -413,7 +654,9 @@ impl GameState {
                 self.feed(ts, "Location", format!("In {} — {}", a.star_system, self.location.situation()));
             }
             Event::FSDJump(a) => {
+                self.survey_reference = None;
                 self.journal_arrival_in_session = !a.star_system.is_empty();
+                self.journal_docking_in_scope = false;
                 self.location.on_arrival(a, ts, ArrivalKind::Jump);
                 self.ship_follows(a, false);
                 let dist = a.jump_dist.unwrap_or(0.0);
@@ -441,12 +684,21 @@ impl GameState {
                 self.mining.end_session();
                 self.mining.leave_body();
                 // Arriving on the route leaves everything up to here behind, the system it was plotted from too.
-                if let Some(i) = self.nav_route.iter().position(|h| h.system_address == a.system_address) {
+                if a.system_address != 0 && let Some(i) = self.nav_route.iter().position(|h|
+                    h.system_address == a.system_address && h.star_system.eq_ignore_ascii_case(&a.star_system)) {
                     self.nav_route.drain(..=i);
                 }
                 let pop = if a.population > 0 { format!(", pop {}", compact_credits(a.population as i64)) } else { String::new() };
                 self.feed(ts, "FSDJump", format!("Jumped {:.2} ly to {}{}", dist, a.star_system, pop));
-                let star = self.pending_star_class.as_ref().filter(|(s, _)| *s == a.star_system).map(|(_, c)| nexus_data::exploration::star_description(c));
+                let matched=self.pending_star_class.as_ref().filter(|(name,class)|
+                    name.eq_ignore_ascii_case(&a.star_system) && !class.is_empty() &&
+                    self.pending_star_address.is_none_or(|id|id==a.system_address)
+                    && ts>=self.jump_started && ts.0.saturating_sub(self.jump_started.0)<=600);
+                if let Some((name,class))=matched && a.system_address!=0 && self.pending_star_address==Some(a.system_address)
+                    && self.arrival_classes.get(&a.system_address).is_none_or(|(_,_,at)|*at<ts) {
+                    self.arrival_classes.insert(a.system_address,(name.clone(),class.clone(),ts));
+                }
+                let star=matched.map(|(_, c)| nexus_data::exploration::star_description(c));
                 alerts.push_with(|| {
                     Alert::new(ts, AlertKind::Navigation, Priority::Low, format!("Arrived in {}", a.star_system))
                         .detail(format!("{}{}", star.clone().unwrap_or_default(), if a.population > 0 { format!(" · population {}", compact_credits(a.population as i64)) } else { " · uninhabited".into() }))
@@ -458,11 +710,15 @@ impl GameState {
                 self.pending_star_class = None;
             }
             Event::CarrierJump(a) => {
+                self.pending_star_class = None;
                 self.carrier.on_carrier_jump(a, ts);
                 self.squadron_carrier.on_carrier_jump(a, ts);
-                if ts > self.last_carrier_ride && ts >= self.location.last_arrival && a.docked != Some(false) && !a.star_system.is_empty() {
+                if ts > self.last_carrier_ride && ts >= self.location.last_arrival && ts >= self.session.start && a.docked != Some(false) && !a.star_system.is_empty() {
                     self.journal_arrival_in_session = true;
+                    self.location.clear_body();
+                    self.survey_reference = None;
                     self.last_carrier_ride = ts;
+                    self.journal_docking_in_scope = a.docked == Some(true);
                     self.location.on_arrival(a, ts, ArrivalKind::CarrierJump);
                     self.ship_follows(a, true);
                     self.history.jump(JumpRecord {
@@ -481,11 +737,26 @@ impl GameState {
                     self.feed(ts, "CarrierJump", format!("Carrier jumped to {}", a.star_system));
                 }
             }
+            Event::JetConeBoost(boost) if self.in_own_main_ship() && !self.location.hyperspace
+                && self.journal_arrival_in_session && ts >= self.location.last_arrival.max(self.fleet.measurements.since)
+                && boost.boost_value.is_finite() && boost.boost_value > 0. => {
+                self.jet_cone_observation = Some((ts, boost.boost_value));
+            }
             Event::StartJump(s) if s.jump_type == "Hyperspace" => {
+                self.jet_cone_observation = None;
+                let system = s.star_system.as_deref().unwrap_or_default().trim();
+                let class = s.star_class.as_deref().unwrap_or_default();
+                let duplicate = self.location.hyperspace && self.jump_started == ts
+                    && self.jumping_to() == Some((system, class));
+                self.location.clear_body();
+                self.survey_reference = None;
                 self.location.hyperspace = true;
-                if let (Some(sys), Some(class)) = (&s.star_system, &s.star_class) {
-                    self.pending_star_class = Some((sys.clone(), class.clone()));
-                    self.star_class_alert(ts, sys, class, alerts);
+                self.exploration.current = None;
+                self.jump_started = ts;
+                self.pending_star_address = s.system_address;
+                self.pending_star_class = (!system.is_empty()).then(|| (system.to_owned(), class.to_owned()));
+                if !duplicate && !system.is_empty() && !class.is_empty() {
+                    self.star_class_alert(ts, system, class, alerts);
                 }
             }
             Event::FSDTarget(t) => {
@@ -497,17 +768,27 @@ impl GameState {
                 });
             }
             Event::SupercruiseEntry(s) => {
+                self.survey_reference = None;
                 self.observe_local_cruise(s);
+                self.journal_docking_in_scope = false;
                 self.location.on_supercruise_entry();
                 self.mining.leave_body();
             }
             Event::SupercruiseExit(s) => {
                 self.observe_local_cruise(s);
                 self.location.on_supercruise_exit(s);
+                self.reference_location(ts);
+                self.mining.at_body(self.location.system_address, self.location.body_id);
             }
             Event::Docked(d) => {
-                self.depot_docking_in_scope = true;
+                self.survey_reference = None;
+                self.journal_docking_in_scope = true;
+                self.location.clear_body();
                 self.location.on_docked(d);
+                if self.location.last_arrival.is_zero() {
+                    self.journal_arrival_in_session = false;
+                    self.exploration.current = None;
+                }
                 self.history.docks.push(DockRecord {
                     ts,
                     station: clean_station_name(&d.station_name),
@@ -520,7 +801,9 @@ impl GameState {
                 self.feed(ts, "Docked", format!("Docked at {station} ({})", d.star_system));
             }
             Event::Undocked(u) => {
+                self.journal_docking_in_scope = false;
                 self.location.on_undocked();
+                self.departure = Some(station_display_name(&u.station_name, u.station_name_localised.as_deref()).to_string()).filter(|s| !s.trim().is_empty());
                 self.feed(ts, "Undocked", format!("Undocked from {}", station_display_name(&u.station_name, u.station_name_localised.as_deref())));
             }
             Event::DockingDenied(d) => {
@@ -541,23 +824,23 @@ impl GameState {
                 alerts.push_with(|| Alert::new(ts, AlertKind::Navigation, Priority::Normal, "Docking granted").detail(detail));
             }
             Event::DockingCancelled(_) | Event::DockingTimeout(_) => self.location.docking = None,
-            Event::ApproachBody(b) => {
-                self.location.body = Some(b.body.clone());
-                self.location.body_id = Some(b.body_id);
-                self.location.body_type = Some("Planet".into());
-                self.mining.at_body(b.system_address, Some(b.body_id));
+            Event::ApproachBody(b) if self.local_body(b.system_address, &b.star_system, ts) => {
+                self.at_planet(ctx, &b.body, b.body_id);
+                self.mining.at_body(b.system_address, self.location.body_id);
             }
-            Event::LeaveBody(_) => {
-                self.location.lat_lon = None;
-                self.mining.leave_body();
-            }
-            Event::Touchdown(t) => {
-                self.location.landed = true;
-                self.location.body = Some(t.body.clone());
-                self.location.body_id = Some(t.body_id);
-                if let (Some(lat), Some(lon)) = (t.latitude, t.longitude) {
-                    self.location.lat_lon = Some((lat, lon));
+            Event::LeaveBody(b) if self.local_body(b.system_address, &b.star_system, ts) => {
+                // A delayed departure from A must not erase a later approach to B.
+                if self.location.body_id.or(self.survey_reference.map(|r| r.1)).is_none_or(|id| id == b.body_id)
+                    && self.survey_reference.is_none_or(|(_, _, at)| ts >= at) {
+                    self.survey_reference = None;
+                    self.location.clear_body();
+                    self.mining.leave_body();
                 }
+            }
+            Event::Touchdown(t) if self.local_body(t.system_address, &t.star_system, ts) => {
+                self.at_planet(ctx, &t.body, t.body_id);
+                self.location.landed = true;
+                self.location.lat_lon = t.latitude.zip(t.longitude);
                 self.mining.on_landing(t, true);
                 // Back at a mining location the Rhino worked before (not when the ship lands itself, recalled).
                 if t.player_controlled != Some(false) && let Some(site) = self.mining.returning() {
@@ -571,7 +854,9 @@ impl GameState {
                     });
                 }
             }
-            Event::Liftoff(t) => {
+            Event::Liftoff(t) if self.local_body(t.system_address, &t.star_system, ts) => {
+                self.at_planet(ctx, &t.body, t.body_id);
+                self.location.lat_lon = None;
                 self.location.landed = false;
                 self.mining.on_landing(t, false);
             }
@@ -639,6 +924,13 @@ impl GameState {
             Event::CrewMemberJoins(_) if self.location.crew_role != CrewRole::Guest => {
                 self.location.crew_role = CrewRole::Host;
             }
+            Event::LaunchVessel(v) if v.vessel_type.as_deref()==Some("lander01")
+                && v.player_controlled==Some(true) && self.location.crew_role!=CrewRole::Guest => {
+                if let Some(ship)=self.fleet.current_mut() && ship.loadout_ts>=self.cmdr.last_login
+                    && ts>=ship.loadout_ts && !ship.loadout_ts.is_zero(){
+                    ship.nomad_launch=ts;
+                }
+            }
             Event::LaunchSRV(v) => {
                 self.location.in_srv = true;
                 self.location.srv_type = v.srv_type.clone();
@@ -656,15 +948,26 @@ impl GameState {
             }
             Event::LaunchFighter(f) if f.player_controlled.unwrap_or(false) => self.location.in_fighter = true,
             Event::DockFighter(_) | Event::FighterDestroyed(_) => self.location.in_fighter = false,
-            Event::NavRouteClear(_) => {
-                self.nav_route.clear();
-                self.nav_route_revision = self.nav_route_revision.wrapping_add(1);
+            Event::NavRoute(_) | Event::NavRouteClear(_) if ts >= self.route_evidence_at().max(self.session.start) => {
+                self.retire_route();
+                if matches!(event, Event::NavRouteClear(_)) {
+                    self.route_clear_at = Some(ts);
+                } else {
+                    self.route_pending_at = Some(ts);
+                }
             }
             Event::FuelScoop(f) if !self.location.in_passenger_ship() => {
                 self.fleet.fuel_main = f.total;
                 self.observe_journal_dashboard_fuel(ctx, "Total");
             }
             Event::RefuelAll(r) | Event::RefuelPartial(r) => {
+                // Amount is fuel purchased, not the resulting main-tank reading.
+                if self.in_own_main_ship() && r.amount.is_finite() && r.amount > 0. {
+                    self.fleet.observe_dashboard_fuel(None, ts);
+                }
+                if self.aboard().is_some() && r.cost > 0 && r.amount.is_finite() && r.amount > 0.0 {
+                    self.fleet.measurements.refuel = Some((ts, r.cost, r.amount));
+                }
                 self.money(ts, LedgerCategory::Fuel, -r.cost, format!("{:.1} t fuel", r.amount));
             }
             Event::ReservoirReplenished(r) if !self.location.in_passenger_ship() => {
@@ -680,6 +983,10 @@ impl GameState {
                 };
                 let lost = self.exploration.unsold_value() + self.exobio.unsold_value();
                 self.history.deaths.push(DeathRecord { ts, ship: self.aboard(), system: self.location.system.clone(), killers: killers.clone() });
+                self.financial.bounties.settle(ts, 0);
+                self.financial.session_bounties.settle(ts, 0);
+                self.financial.bonds.settle(ts, 0);
+                self.financial.session_bonds.settle(ts, 0);
                 self.exploration.on_death();
                 self.exobio.on_death();
                 self.passenger_death = self.location.in_passenger_ship();
@@ -720,7 +1027,13 @@ impl GameState {
             Event::BookTaxi(t) | Event::BookDropship(t) => self.money(ts, LedgerCategory::Taxi, -t.cost, "Transport"),
 
             // ---------------------------------------------------------------- ships
-            Event::Loadout(l) if !self.location.in_passenger_ship() => self.fleet.on_loadout(l, ctx.line, ts),
+            Event::Loadout(l) if !self.location.in_passenger_ship() => {
+                self.fleet.on_loadout(l, ctx.line, ts);
+                if ts >= self.fitting_changed && self.fleet.current().is_some_and(|s|
+                    s.id == l.ship_id && s.loadout_ts == ts && s.loadout_json.as_deref() == Some(ctx.line)) {
+                    self.awaiting_loadout = false;
+                }
+            }
             Event::ShipyardBuy(b) => {
                 // Named before the ship sold in part exchange leaves the fleet.
                 self.name_ships();
@@ -757,7 +1070,7 @@ impl GameState {
             Event::ShipyardTransfer(t) => {
                 let here = self.here_station();
                 self.fleet.on_shipyard_transfer(t, (&here.0, here.1.as_deref(), here.2), ts);
-                self.money(ts, LedgerCategory::Ships, -t.transfer_price, "Ship transfer");
+                self.money_for(ts, LedgerCategory::Ships, -t.transfer_price, "Ship transfer", crate::finance::Purpose::DeliveryFee);
             }
             Event::ShipyardRedeem(_) => {}
             Event::ShipRedeemed(r) => {
@@ -766,6 +1079,14 @@ impl GameState {
             }
             Event::StoredShips(s) => self.fleet.on_stored_ships(s, ts),
             Event::SetUserShipName(n) => self.fleet.on_set_name(n),
+            Event::FetchRemoteModule(m) => {
+                if let Some(st)=self.location.station.as_ref().filter(|_|self.location.docked && ts>=self.location.last_arrival)
+                    && self.fleet.request_transfer(m,st.market_id,ts) {
+                    let cost=m.transfer_cost.filter(|n|*n>=0);
+                    self.fitting_expenses.push((ts,old_ship,cost.map(|n|n as u64)));
+                    if let Some(fee)=cost { self.money_for(ts,LedgerCategory::Outfitting,-fee,"Module transfer", crate::finance::Purpose::DeliveryFee); }
+                }
+            }
             Event::StoredModules(m) => self.fleet.on_stored_modules(m, ts),
             Event::ModuleBuy(m) => {
                 self.money(ts, LedgerCategory::Outfitting, -m.buy_price.unwrap_or(0), "Module bought");
@@ -778,7 +1099,7 @@ impl GameState {
                 self.money(ts, LedgerCategory::Outfitting, m.sell_price.unwrap_or(0), "Module sold");
             }
             Event::ModuleStore(m) | Event::ModuleRetrieve(m) | Event::ModuleSwap(m) => {
-                self.money(ts, LedgerCategory::Outfitting, -m.cost.unwrap_or(0), "Module storage");
+                self.money_for(ts, LedgerCategory::Outfitting, -m.cost.unwrap_or(0), "Module storage", crate::finance::Purpose::DeliveryFee);
             }
             Event::Repair(r) | Event::RepairAll(r) => {
                 if matches!(event, Event::RepairAll(_)) {
@@ -789,10 +1110,37 @@ impl GameState {
             Event::BuyAmmo(c) | Event::RestockVehicle(c) => {
                 self.money(ts, LedgerCategory::Ammo, -c.cost.unwrap_or(0), "Ammo/restock");
             }
-            Event::BuyDrones(c) => self.money(ts, LedgerCategory::Ammo, -c.total_cost.unwrap_or(0), "Limpets"),
+            Event::BuyDrones(c) => {
+                if let Some(ship) = self.aboard()
+                    && ts >= self.session.start && !ts.is_zero()
+                    && self.financial.limpet_receipt.is_none_or(|(last, _, _)| ts >= last)
+                {
+                    let price = match (c.count, c.total_cost) {
+                        (Some(n), Some(cost)) if n > 0 && cost > 0 && cost % n == 0 => Some((cost / n) as u64),
+                        _ => None,
+                    };
+                    self.financial.limpet_receipt = Some((ts, ship, price));
+                }
+                self.money(ts, LedgerCategory::Ammo, -c.total_cost.unwrap_or(0), "Limpets");
+            }
             Event::SellDrones(c) => self.money(ts, LedgerCategory::Ammo, c.total_sale.unwrap_or(0), "Limpets sold"),
-            Event::PayFines(c) | Event::PayBounties(c) => {
-                self.money(ts, LedgerCategory::Fines, -c.amount.unwrap_or(0), "Fines/bounties paid");
+            Event::PayFines(c) | Event::PayBounties(c) | Event::PayLegacyFines(c) => {
+                let mut paid = c.amount.unwrap_or_default().max(0);
+                self.money(ts, LedgerCategory::Fines, -paid, "Fines/bounties paid");
+                let bounty = matches!(event, Event::PayBounties(_));
+                let issuer = c.faction.as_deref().map(str::trim).filter(|f| !f.is_empty());
+                let all = matches!(event, Event::PayFines(_)) && c.all_fines == Some(true);
+                // Legacy and unallocated payments cannot identify a particular modern debt.
+                if paid > 0 && !matches!(event, Event::PayLegacyFines(_)) {
+                    for item in &mut self.liabilities {
+                        if item.at > ts || item.bounty != bounty ||
+                            !issuer.map_or(all, |f| f.eq_ignore_ascii_case(&item.faction)) { continue; }
+                        let applied = paid.min(item.remaining);
+                        item.remaining -= applied;
+                        paid -= applied;
+                    }
+                    self.liabilities.retain(|item| item.remaining > 0);
+                }
             }
 
             // ---------------------------------------------------------------- exploration
@@ -827,11 +1175,17 @@ impl GameState {
                 });
             }
             Event::FSSBodySignals(b) | Event::SAASignalsFound(b)
-                if b.system_address != 0 && has_journal_body_id(ctx, b.body_id) => {
+                if has_journal_body_id(ctx, b.body_id) && self.body_matches(b.system_address, b.body_id, &b.body_name) => {
                 self.on_body_signals(b, matches!(event, Event::SAASignalsFound(_)), ts, alerts);
             }
-            Event::SAAScanComplete(s) if has_journal_body_id(ctx, s.body_id) => {
+            Event::SAAScanComplete(s) if has_journal_body_id(ctx, s.body_id)
+                && self.body_matches(s.system_address, s.body_id, &s.body_name) => {
                 if self.exploration.on_saa_complete(s, ts) {
+                    // Mapping another planet is evidence of work, not a change of location.
+                    if self.local_body(s.system_address, "", ts) && self.location.body_id.is_none()
+                        && self.location.body.is_none() && !self.location.docked {
+                        self.survey_reference = Some((s.system_address, s.body_id, ts));
+                    }
                     self.session.bodies_mapped += 1;
                     let b = &self.exploration.systems[&s.system_address].bodies[&s.body_id];
                     self.history.deed(ts, Deed::Map { first: b.was_mapped == Some(false), efficient: s.probes_used <= s.efficiency_target });
@@ -860,10 +1214,26 @@ impl GameState {
             }
             Event::ScanOrganic(o) => self.on_scan_organic(o, ts, alerts),
             Event::SellOrganicData(s) => {
+                // The typed journal decoder defaults missing numbers to zero. Never turn
+                // absent payout evidence into a zero-bonus receipt or remove the sample.
+                if !s.bio_data.is_empty() && !serde_json::from_str::<serde_json::Value>(ctx.line).ok()
+                    .and_then(|raw| raw["BioData"].as_array().map(|rows| rows.len() == s.bio_data.len()
+                        && rows.iter().all(|r| r["Value"].is_i64() && r["Bonus"].is_i64())))
+                    .unwrap_or(false)
+                {
+                    self.exobio.on_sell(&ev::SellOrganicData::default(), ts);
+                    self.feed(ts, "SellOrganicData", "Incomplete biological sale amounts. Proceeds and remaining inventory unverified.".into());
+                    return;
+                }
                 if !self.objective_facts.first_organic_sale(s, ts) {
                     return;
                 }
+                let before = self.exobio.sales.len();
                 let total = self.exobio.on_sell(s, ts);
+                if self.exobio.sales.len() == before && !s.bio_data.is_empty() {
+                    self.feed(ts,"SellOrganicData","Invalid biological sale amounts. Proceeds and remaining inventory unverified.".to_owned());
+                    return;
+                }
                 if !s.bio_data.is_empty() {
                     self.objective_facts.organic_proceeds = self.objective_facts.organic_proceeds.saturating_add(total);
                     self.objective_facts.organic_sale_at = self.objective_facts.organic_sale_at.max(ts);
@@ -903,13 +1273,35 @@ impl GameState {
 
             // ---------------------------------------------------------------- trade & cargo
             Event::MarketBuy(b) => {
-                self.inventory.cargo.adjust(&b.kind, b.kind_localised.as_deref(), b.count, None);
+                let symbol = nexus_journal::companion::commodity_symbol(&b.kind);
+                let before = self.inventory.cargo.count(&symbol);
+                if !symbol.is_empty() && b.count > 0 && b.buy_price > 0 && b.buy_price.checked_mul(b.count) == Some(b.total_cost)
+                    && self.clean_manifest(&symbol, ts)
+                    && (before == 0 || self.purchased_cargo.get(&symbol) == Some(&(before, b.buy_price)))
+                    && let Some(total) = before.checked_add(b.count) {
+                    self.purchased_cargo.insert(symbol.clone(), (total, b.buy_price));
+                }
+                if !symbol.is_empty() && b.count > 0 && b.total_cost >= 0
+                    && !self.session.start.is_zero() && ts >= self.session.start && self.session.end.is_none_or(|end| ts <= end) {
+                    let line = self.financial.commodities.entry(symbol).or_default();
+                    line.bought = line.bought.saturating_add(b.count);
+                    line.spent = line.spent.saturating_add(b.total_cost);
+                }
+                self.inventory.cargo.adjust_at(ts, &b.kind, b.kind_localised.as_deref(), b.count, None);
                 let name = b.kind_localised.clone().unwrap_or_else(|| b.kind.clone());
                 self.money(ts, LedgerCategory::Trade, -b.total_cost, format!("Bought {} {}", b.count, name));
             }
             Event::MarketSell(s) => {
                 let symbol = nexus_journal::companion::commodity_symbol(&s.kind);
-                let mined = s.count > 0 && s.avg_price_paid == Some(0)
+                let matched = self.purchased_cargo.get(&symbol).copied().filter(|(qty,price)| {
+                    self.clean_manifest(&symbol, ts) && s.count > 0 && s.count <= *qty && s.total_sale > 0
+                        && s.stolen_goods != Some(true) && s.illegal_goods != Some(true) && s.black_market != Some(true)
+                        && s.avg_price_paid.is_none_or(|p| p == *price)
+                });
+                if let Some((qty,price)) = matched {
+                    self.purchased_cargo.insert(symbol.clone(), (qty - s.count, price));
+                }
+                let mined = self.inventory.cargo.accepts(ts) && s.count > 0 && s.avg_price_paid == Some(0)
                     && s.stolen_goods != Some(true)
                     && self.aboard().is_some()
                     && self.refined_cargo.get_mut(&symbol).is_some_and(|tonnes| {
@@ -919,13 +1311,29 @@ impl GameState {
                         *tonnes -= s.count;
                         true
                     });
-                self.inventory.cargo.adjust(&s.kind, s.kind_localised.as_deref(), -s.count, None);
+                self.inventory.cargo.adjust_at(ts, &s.kind, s.kind_localised.as_deref(), -s.count, None);
                 {
                     let here = Here { system: &self.location.system, system_address: self.location.system_address, station_faction: self.location.station.as_ref().and_then(|s| s.faction.as_deref()) };
                     self.bgs.on_market_sell(s, ts, &here);
                 }
                 let name = s.kind_localised.clone().unwrap_or_else(|| s.kind.clone());
-                let basis = s.avg_price_paid.filter(|price| *price > 0 || mined).map(|price| price.saturating_mul(s.count));
+                let basis = s.avg_price_paid.or_else(|| matched.map(|(_,price)| price)).filter(|price| s.count > 0 && s.total_sale > 0 && (*price > 0 || mined))
+                    .and_then(|price| price.checked_mul(s.count));
+                if !symbol.is_empty() && s.count > 0 && s.total_sale >= 0
+                    && !self.session.start.is_zero() && ts >= self.session.start && self.session.end.is_none_or(|end| ts <= end) {
+                    let line = self.financial.commodities.entry(symbol).or_default();
+                    line.sold = line.sold.saturating_add(s.count);
+                    line.gross = line.gross.saturating_add(s.total_sale);
+                    if let Some(cost) = basis {
+                        if s.avg_price_paid.is_none() { line.matched_purchase = line.matched_purchase.saturating_add(s.count); }
+                        line.costed = line.costed.saturating_add(s.count);
+                        line.basis = line.basis.saturating_add(cost);
+                        line.margin = line.margin.saturating_add(s.total_sale.saturating_sub(cost));
+                        if mined { line.mined = line.mined.saturating_add(s.count); }
+                    } else {
+                        line.unpriced = line.unpriced.saturating_add(s.total_sale);
+                    }
+                }
                 let cat = match basis {
                     Some(cost) => {
                         let profit = s.total_sale.saturating_sub(cost);
@@ -937,6 +1345,39 @@ impl GameState {
                 self.money(ts, cat, s.total_sale, format!("Sold {} {}", s.count, name));
                 self.feed(ts, "MarketSell", format!("Sold {} {} for {} Cr", s.count, name, group_digits(s.total_sale)));
             }
+            Event::CargoTransfer(event) if ts >= self.session.start => {
+                let loc = &self.location;
+                let carrier = loc.station.as_ref().filter(|s| {
+                    self.journal_docked() && !loc.hyperspace && loc.system_address != 0
+                        && s.market_id != 0 && s.system_address == loc.system_address
+                        && s.system.eq_ignore_ascii_case(&loc.system) && ts >= loc.last_arrival
+                        && self.history.docks.last().is_none_or(|d| d.ts <= loc.last_arrival
+                            || (d.ts <= ts && d.market_id == s.market_id))
+                        && (self.carrier.id == Some(s.market_id) || self.squadron_carrier.id == Some(s.market_id))
+                }).map(|s| s.market_id);
+                let mut lots = std::mem::take(&mut self.purchased_cargo);
+                let eligible = !loc.in_srv && self.aboard().is_some() && self.inventory.cargo.accepts(ts);
+                for item in &event.transfers {
+                    let symbol = nexus_journal::companion::commodity_symbol(&item.kind);
+                    if symbol.is_empty() || item.count <= 0 { continue; }
+                    // Transfers may move mixed stock. A later equal manifest cannot prove its origin.
+                    self.refined_cargo.remove(&symbol);
+                    self.inventory.cargo.await_manifest(ts);
+                    if loc.in_srv || item.direction.eq_ignore_ascii_case("ToSRV") {
+                        self.inventory.srv_cargo.await_manifest(ts);
+                    }
+                    let Some(market_id) = carrier else { continue };
+                    let tonnes = if item.direction.eq_ignore_ascii_case("ToCarrier") { item.count }
+                        else if item.direction.eq_ignore_ascii_case("ToShip") && !loc.in_srv { -item.count }
+                        else { continue };
+                    let purchase_cost = lots.remove(&symbol).filter(|(qty,_)| eligible && tonnes > 0 && tonnes <= *qty
+                        && event.transfers.iter().filter(|i| nexus_journal::companion::commodity_symbol(&i.kind) == symbol).count() == 1)
+                        .and_then(|(_,price)| price.checked_mul(tonnes));
+                    self.financial.carrier_movements.push(crate::finance::CarrierMovement {
+                        at: ts, market_id, symbol, tonnes, purchase_cost,
+                    });
+                }
+            }
             Event::Cargo(c) => {
                 if let Some(inv) = &c.inventory {
                     if c.vessel == "SRV" {
@@ -946,9 +1387,9 @@ impl GameState {
                     }
                 }
             }
-            Event::CollectCargo(c) => self.inventory.cargo.adjust(&c.kind, c.kind_localised.as_deref(), 1, c.mission_id),
+            Event::CollectCargo(c) => self.inventory.cargo.adjust_at(ts, &c.kind, c.kind_localised.as_deref(), 1, c.mission_id),
             Event::EjectCargo(c) => {
-                self.inventory.cargo.adjust(&c.kind, c.kind_localised.as_deref(), -c.count.unwrap_or(1), c.mission_id)
+                self.inventory.cargo.adjust_at(ts, &c.kind, c.kind_localised.as_deref(), -c.count.unwrap_or(1), c.mission_id)
             }
             Event::CargoDepot(d) => self.missions.on_cargo_depot(d),
 
@@ -956,6 +1397,13 @@ impl GameState {
             Event::ProspectedAsteroid(p) => {
                 self.history.deed(ts, Deed::Prospected);
                 let (sys, body) = (self.location.system.clone(), self.location.body.clone());
+                self.mining.scope_session(
+                    self.aboard(),
+                    self.location.in_srv,
+                    &sys,
+                    body.as_deref(),
+                    ts,
+                );
                 self.mining.on_prospected(p, ts, &sys, body.as_deref());
                 if let Some(m) = p.motherlode_material_localised.as_ref().or(p.motherlode_material.as_ref()) {
                     let m = m.clone();
@@ -964,7 +1412,7 @@ impl GameState {
                             .detail(format!("{m} core ({})", p.content_localised.clone().unwrap_or_default()))
                             .speak(format!("Motherlode detected. {m}."))
                     });
-                } else if let Some(best) = p.materials.iter().max_by(|a, b| a.proportion.total_cmp(&b.proportion))
+                } else if p.remaining > 0.0 && let Some(best) = p.materials.iter().max_by(|a, b| a.proportion.total_cmp(&b.proportion))
                     && best.proportion >= 25.0 {
                         let name = best.name_localised.clone().unwrap_or_else(|| best.name.clone());
                         let prop = best.proportion;
@@ -978,47 +1426,75 @@ impl GameState {
             Event::MiningRefined(r) => {
                 self.history.deed(ts, Deed::Refined);
                 let (sys, body) = (self.location.system.clone(), self.location.body.clone());
+                self.mining.scope_session(
+                    self.aboard(),
+                    self.location.in_srv,
+                    &sys,
+                    body.as_deref(),
+                    ts,
+                );
                 self.mining.on_refined(r, ts, &sys, body.as_deref());
                 // The Rhino's refinery: the tonne goes to the mining location this landing named. Where it came out is
                 // only known live (Status.json); a replayed journal has no positions.
                 if self.location.in_srv && let Some(body_id) = self.location.body_id {
-                    let fix = if ctx.live { self.surface_fix() } else { None };
+                    let fix = if ctx.live { self.surface_fix(ts) } else { None };
                     let place = crate::mining::Place { system: &sys, system_address: self.location.system_address, body: body.as_deref().unwrap_or_default(), body_id };
                     self.mining.on_surface_refined(r, ts, place, fix);
                 }
                 if self.location.in_srv {
-                    self.inventory.srv_cargo.adjust(&r.kind, r.kind_localised.as_deref(), 1, None);
+                    self.inventory.srv_cargo.adjust_at(ts, &r.kind, r.kind_localised.as_deref(), 1, None);
                 } else {
                     let symbol = nexus_journal::companion::commodity_symbol(&r.kind);
                     let before = self.inventory.cargo.count(&symbol);
-                    if !symbol.is_empty() && self.aboard().is_some() && self.refined_cargo.get(&symbol).copied().unwrap_or(0) == before {
+                    if self.inventory.cargo.accepts(ts) && !symbol.is_empty() && self.aboard().is_some() && self.refined_cargo.get(&symbol).copied().unwrap_or(0) == before {
                         self.refined_cargo.insert(symbol, before + 1);
                     }
-                    self.inventory.cargo.adjust(&r.kind, r.kind_localised.as_deref(), 1, None);
+                    self.inventory.cargo.adjust_at(ts, &r.kind, r.kind_localised.as_deref(), 1, None);
                 }
             }
             Event::AsteroidCracked(_) => {
                 self.history.deed(ts, Deed::Cracked);
                 let (sys, body) = (self.location.system.clone(), self.location.body.clone());
+                self.mining.scope_session(
+                    self.aboard(),
+                    self.location.in_srv,
+                    &sys,
+                    body.as_deref(),
+                    ts,
+                );
                 self.mining.on_cracked(ts, &sys, body.as_deref());
             }
-            Event::LaunchDrone(d) => self.mining.on_drone(d, ts),
+            Event::LaunchDrone(d) => {
+                if self.mining.session.is_some()
+                    || matches!(d.kind.as_str(), "Prospector" | "Collection")
+                {
+                    self.mining.scope_session(
+                        self.aboard(),
+                        self.location.in_srv,
+                        &self.location.system,
+                        self.location.body.as_deref(),
+                        ts,
+                    );
+                    self.mining.on_drone(d, ts);
+                }
+            }
 
             // ---------------------------------------------------------------- materials & engineering
             Event::Materials(m) => self.inventory.materials.snapshot(m, ts),
             Event::MaterialCollected(m) => {
+                if m.count>0 {self.record_material_source(&m.name,ts,false);}
                 let cat = MaterialCategory::from_journal(&m.category);
-                self.inventory.materials.adjust(&m.name, cat, m.count, m.name_localised.as_deref());
+                self.inventory.materials.adjust_at(ts, &m.name, cat, m.count, m.name_localised.as_deref());
             }
             Event::MaterialDiscarded(m) => {
                 let cat = MaterialCategory::from_journal(&m.category);
-                self.inventory.materials.adjust(&m.name, cat, -m.count, m.name_localised.as_deref());
+                self.inventory.materials.adjust_at(ts, &m.name, cat, -m.count, m.name_localised.as_deref());
             }
             Event::MaterialTrade(t) => {
                 let paid = MaterialCategory::from_journal(&t.paid.category);
                 let recv = MaterialCategory::from_journal(&t.received.category);
-                self.inventory.materials.adjust(&t.paid.material, paid, -t.paid.quantity, t.paid.material_localised.as_deref());
-                self.inventory.materials.adjust(
+                self.inventory.materials.adjust_at(ts, &t.paid.material, paid, -t.paid.quantity, t.paid.material_localised.as_deref());
+                self.inventory.materials.adjust_at(ts,
                     &t.received.material,
                     recv,
                     t.received.quantity,
@@ -1026,11 +1502,12 @@ impl GameState {
                 );
             }
             Event::EngineerCraft(c) => {
+                self.fleet.measurements.pending_craft = Some((ts, c.blueprint_name.clone(), c.level));
                 for i in &c.ingredients {
                     if self.inventory.materials.category_of(&i.name).is_some() {
-                        self.inventory.materials.adjust(&i.name, None, -i.count, None);
+                        self.inventory.materials.adjust_at(ts, &i.name, None, -i.count, None);
                     } else {
-                        self.inventory.cargo.adjust(&i.name, i.name_localised.as_deref(), -i.count, None);
+                        self.inventory.cargo.adjust_at(ts, &i.name, i.name_localised.as_deref(), -i.count, None);
                     }
                 }
                 let what = c.module.clone().or_else(|| c.slot.clone()).unwrap_or_default();
@@ -1038,27 +1515,27 @@ impl GameState {
             }
             Event::EngineerContribution(c) => {
                 if let Some(m) = &c.material {
-                    self.inventory.materials.adjust(m, None, -c.quantity, None);
+                    self.inventory.materials.adjust_at(ts, m, None, -c.quantity, None);
                 }
                 if let Some(cm) = &c.commodity {
-                    self.inventory.cargo.adjust(cm, None, -c.quantity, None);
+                    self.inventory.cargo.adjust_at(ts, cm, None, -c.quantity, None);
                 }
             }
             Event::Synthesis(s) => {
                 for m in &s.materials {
-                    self.inventory.materials.adjust(&m.name, None, -m.count, None);
+                    self.inventory.materials.adjust_at(ts, &m.name, None, -m.count, None);
                 }
             }
             Event::TechnologyBroker(t) => {
                 for m in &t.materials {
                     let cat = m.category.as_deref().and_then(MaterialCategory::from_journal);
-                    self.inventory.materials.adjust(&m.name, cat, -m.count, m.name_localised.as_deref());
+                    self.inventory.materials.adjust_at(ts, &m.name, cat, -m.count, m.name_localised.as_deref());
                 }
                 for c in &t.commodities {
-                    self.inventory.cargo.adjust(&c.name, c.name_localised.as_deref(), -c.count, None);
+                    self.inventory.cargo.adjust_at(ts, &c.name, c.name_localised.as_deref(), -c.count, None);
                 }
             }
-            Event::ScientificResearch(s) => self.inventory.materials.adjust(&s.name, None, -s.count, None),
+            Event::ScientificResearch(s) => self.inventory.materials.adjust_at(ts, &s.name, None, -s.count, None),
 
             // ---------------------------------------------------------------- odyssey
             Event::ShipLocker(s) if s.has_content() => {
@@ -1112,6 +1589,14 @@ impl GameState {
                 self.feed(ts, "MissionAccepted", format!("Accepted: {}", a.localised_name.clone().unwrap_or_else(|| a.name.clone())));
             }
             Event::MissionCompleted(c) => {
+                if let Ok(raw)=serde_json::from_str::<serde_json::Value>(ctx.line)
+                    && let Some(items)=raw["MaterialsReward"].as_array(){
+                    for reward in items {
+                        if let Some(name)=reward["Name"].as_str() && reward["Count"].as_u64().is_some_and(|n|n>0){
+                            self.record_material_source(name,ts,true);
+                        }
+                    }
+                }
                 {
                     let (cur_addr, cur_name, visited) = (self.location.system_address, &self.location.system, &self.history.visited);
                     self.bgs.on_mission_completed(c, ts, |addr| {
@@ -1137,29 +1622,44 @@ impl GameState {
             }
             Event::MissionRedirected(r) => {
                 if let Some(m) = self.missions.on_redirected(r) {
-                    let text = format!("{} — return to {}", m.title, m.destination_station.clone().unwrap_or_else(|| m.faction.clone()));
+                    let text = format!("{} — check destination in game · {}", m.title,
+                        m.destination_label());
                     self.feed(ts, "MissionRedirected", text.clone());
                     alerts.push_with(|| {
-                        Alert::new(ts, AlertKind::Missions, Priority::Normal, "Mission objective complete").detail(text)
+                        Alert::new(ts, AlertKind::Missions, Priority::Normal, "Mission redirected").detail(text)
                     });
                 }
             }
             Event::Bounty(b) => {
+                self.financial.bounties.earn(ts, b.total_reward.or(b.reward).unwrap_or(0));
+                self.financial.session_bounties.earn(ts, b.total_reward.or(b.reward).unwrap_or(0));
                 self.session.kills += 1;
                 self.history.deed(ts, Deed::Kill { reward: b.total_reward.or(b.reward).unwrap_or(0), bond: false });
-                let done = self.missions.on_bounty(b);
+                let done = self.missions.on_bounty(b,if self.journal_arrival_in_session && !self.location.hyperspace {&self.location.system}else{""},ts);
                 for id in done {
                     if let Some(m) = self.missions.active.get(&id) {
                         let text = format!("{} for {}", m.title, m.faction);
                         alerts.push_with(|| {
-                            Alert::new(ts, AlertKind::Missions, Priority::High, "Massacre mission complete")
+                            Alert::new(ts, AlertKind::Missions, Priority::High, "Massacre target count reached · verify in game")
                                 .detail(text.clone())
-                                .speak("Massacre mission complete.")
+                                .speak("Massacre target count reached · verify in game.")
                         });
                     }
                 }
             }
             Event::FactionKillBond(k) | Event::CapShipBond(k) => {
+                self.financial.bonds.earn(ts, k.reward);
+                self.financial.session_bonds.earn(ts, k.reward);
+                let loc = &self.location;
+                if self.journal_arrival_in_session && !loc.hyperspace && loc.system_address != 0
+                    && !loc.system.trim().is_empty() && ts >= loc.last_arrival && loc.last_arrival >= self.session.start
+                    && k.reward > 0 && !k.awarding_faction.trim().is_empty() && !k.victim_faction.trim().is_empty()
+                {
+                    self.financial.conflict_awards.push(crate::finance::ConflictAward {
+                        at: ts, address: loc.system_address, system: loc.system.clone(),
+                        issuer: k.awarding_faction.clone(), victim: k.victim_faction.clone(), reward: k.reward,
+                    });
+                }
                 self.session.kills += 1;
                 self.history.deed(ts, Deed::Kill { reward: k.reward, bond: true });
             }
@@ -1174,6 +1674,17 @@ impl GameState {
                     "codex" | "scannable" => LedgerCategory::Exploration,
                     _ => LedgerCategory::Other,
                 };
+                match cat {
+                    LedgerCategory::Bounties => {
+                        self.financial.bounties.settle(ts, r.amount);
+                        self.financial.session_bounties.settle(ts, r.amount);
+                    }
+                    LedgerCategory::CombatBonds => {
+                        self.financial.bonds.settle(ts, r.amount);
+                        self.financial.session_bonds.settle(ts, r.amount);
+                    }
+                    _ => {}
+                }
                 self.money(ts, cat, r.amount, format!("{} voucher", r.kind));
             }
 
@@ -1215,13 +1726,13 @@ impl GameState {
             }
             Event::CarrierFinance(f) => {
                 if let Some(c) = self.carrier_for(f.carrier_type.as_deref(), f.carrier_id) {
-                    c.on_finance(f);
+                    c.on_finance(f, ts);
                 }
             }
             Event::CarrierBankTransfer(t) => {
                 let squadron = CarrierKind::of(t.carrier_type.as_deref(), t.carrier_id, self.squadron_carrier.id) == Some(CarrierKind::Squadron);
                 if let Some(c) = self.carrier_for(t.carrier_type.as_deref(), t.carrier_id) {
-                    c.on_bank_transfer(t);
+                    c.on_bank_transfer(t,ts);
                 }
                 // Credits on the commander's own carrier stay theirs; a squadron carrier's are the squadron's.
                 let amount = t.withdraw.unwrap_or(0) - t.deposit.unwrap_or(0);
@@ -1231,15 +1742,16 @@ impl GameState {
                     (true, true) => (LedgerCategory::Carrier, "Deposited to the squadron carrier"),
                     (true, false) => (LedgerCategory::Carrier, "Withdrew from the squadron carrier"),
                 };
-                self.money(ts, cat, amount, note);
-                if let Some(balance) = t.player_balance {
+                self.money_for(ts, cat, amount, note, crate::finance::Purpose::CarrierTransfer);
+                if let Some(balance) = t.player_balance.filter(|v|*v>=0)
+                    && ts>=self.history.credit_observed_at && self.history.credit_adjusted_at.is_none_or(|at|ts>=at) {
                     self.cmdr.credits = balance;
                     self.history.credit_sample(ts, balance);
                 }
             }
             Event::CarrierDepositFuel(d) => {
                 if let Some(c) = self.carrier_for(d.carrier_type.as_deref(), d.carrier_id) {
-                    c.on_deposit_fuel(d);
+                    c.on_deposit_fuel(d,ts);
                 }
             }
             Event::CarrierTradeOrder(o) => {
@@ -1278,7 +1790,7 @@ impl GameState {
             Event::ColonisationConstructionDepot(d) => {
                 // Only the station you're docked at says where a depot is: a snapshot is never pinned on wherever
                 // you happen to be.
-                let docked_at = self.location.station.as_ref().filter(|_| self.location.docked && self.depot_docking_in_scope);
+                let docked_at = self.location.station.as_ref().filter(|_| self.journal_docked());
                 self.colonisation.on_depot(d, ts, docked_at, &self.location);
             }
             Event::ColonisationContribution(c) => {
@@ -1300,6 +1812,24 @@ impl GameState {
             Event::CommitCrime(c) => {
                 let here = Here { system: &self.location.system, system_address: self.location.system_address, station_faction: None };
                 self.bgs.on_crime(c, ts, &here);
+                for (bounty, amount) in [(false, c.fine), (true, c.bounty)] {
+                    let Some(amount) = amount.filter(|n| *n > 0) else { continue };
+                    let loc = &self.location;
+                    let mut location = loc.system.clone();
+                    if loc.docked && let Some(s) = &loc.station {
+                        location.push_str(&format!(" / {}", s.display_name()));
+                    } else if let Some(name) = &self.departure {
+                        location.push_str(&format!(" / departing {name}"));
+                    }
+                    let item = Liability {
+                        faction: if c.faction.trim().is_empty() { "Unknown issuer".into() } else { c.faction.trim().into() },
+                        offense: c.crime_type.clone(), location, at: ts, bounty, incurred: amount, remaining: amount
+                    };
+                    alerts.push_with(|| Alert::new(ts, AlertKind::Commander, Priority::High, item.label())
+                        .detail("Check Transactions and local authority services for settlement.")
+                        .speak(format!("{} incurred. {amount} credits. {}", if bounty {"Bounty"} else {"Fine"}, item.faction)));
+                    self.liabilities.push(item);
+                }
             }
             Event::Statistics(s) => {
                 self.cmdr.observe_statistics(s, ts);
@@ -1307,10 +1837,21 @@ impl GameState {
             Event::ReceiveText(_) | Event::Friends(_) => {}
             _ => {}
         }
+        if self.fleet.current_ship_id != old_ship || self.awaiting_loadout
+            || matches!(event, Event::Location(_) | Event::FSDJump(_) | Event::CarrierJump(_) | Event::LoadGame(_)
+                | Event::Loadout(_) | Event::Docked(_) | Event::Shutdown(_) | Event::Disembark(_) | Event::Died(_))
+        {
+            self.jet_cone_observation = None;
+            self.ship_target = None;
+            self.defensive_status = None;
+            self.prev_flags = 0;
+            self.attack_warning = None;
+        }
         if self.fleet.current_ship_id != old_ship {
             self.refined_cargo.clear();
+            self.purchased_cargo.clear();
             self.mining.end_session();
-        } else if !self.refined_cargo.is_empty() {
+        } else if !self.refined_cargo.is_empty() || !self.purchased_cargo.is_empty() {
             self.check_refined_cargo();
         }
         if matches!(event, Event::Embark(_) | Event::Disembark(_) | Event::JoinACrew(_) | Event::QuitACrew(_)
@@ -1330,7 +1871,7 @@ impl GameState {
         }
     }
 
-    fn in_own_main_ship(&self) -> bool {
+    pub fn in_own_main_ship(&self) -> bool {
         let loc = &self.location;
         self.fleet.current_ship_id.is_some() && self.fleet.left_at.is_none()
             && !loc.on_foot && !loc.in_srv && !loc.in_fighter && !loc.in_passenger_ship()
@@ -1390,7 +1931,7 @@ impl GameState {
             .unwrap_or(1.0);
         if matches!(class, "N" | "H") || class.starts_with('D') {
             alerts.push_with(|| {
-                Alert::new(ts, AlertKind::Navigation, Priority::Normal, format!("Next: {desc}"))
+                Alert::new(ts, AlertKind::Navigation, if class == "N" { Priority::High } else { Priority::Normal }, format!("Next: {desc}"))
                     .detail(system.to_string())
                     .speak(format!("Caution, {desc} ahead."))
             });
@@ -1426,7 +1967,17 @@ impl GameState {
             return None;
         }
         if scan.system_address != 0 {
+            if !self.body_matches(scan.system_address, scan.body_id, &scan.body_name) {
+                return None;
+            }
             let name = self.arrival_name(scan.system_address);
+            let known = self.exploration.systems.get(&scan.system_address);
+            if !scan.star_system.is_empty() && ((!name.is_empty() && !name.eq_ignore_ascii_case(&scan.star_system))
+                || known.is_some_and(|s| !s.name.is_empty() && !s.name.eq_ignore_ascii_case(&scan.star_system)))
+                || known.and_then(|s| s.bodies.get(&scan.body_id)).is_some_and(|b| b.has_scan && b.scanned > ctx.ts)
+            {
+                return None;
+            }
             return Some(if scan.star_system.is_empty() && !name.is_empty() {
                 Cow::Owned(ev::Scan { star_system: name.to_owned(), ..scan.clone() })
             } else {
@@ -1488,8 +2039,7 @@ impl GameState {
     }
 
     fn on_body_signals(&mut self, b: &ev::BodySignals, dss: bool, ts: Timestamp, alerts: &mut Alerts) {
-        self.exploration.on_body_signals(b, dss, ts);
-        let bio = b.signals.iter().find(|s| s.kind.to_ascii_lowercase().contains("biological")).map(|s| s.count).unwrap_or(0);
+        let Some(bio) = self.exploration.on_body_signals(b, dss, ts) else { return };
         if bio == 0 {
             return;
         }
@@ -1533,7 +2083,9 @@ impl GameState {
         let here = self.location.system_address == o.system_address;
         let at_body = here && self.location.body_id == Some(o.body);
         let pos = self.status.as_ref().filter(|s| {
-            at_body && (0..=5).contains(&ts.secs_since(s.timestamp))
+            at_body && self.journal_arrival_in_session && !self.location.hyperspace
+                && self.location.last_arrival >= self.session.start && s.timestamp >= self.location.last_arrival
+                && !s.timestamp.is_zero() && (0..=5).contains(&ts.secs_since(s.timestamp))
                 && s.body_name.as_ref().is_some_and(|name| self.location.body.as_ref() == Some(name))
         }).and_then(|s| s.lat_lon());
         let populated = here && self.location.info.population > 0;
@@ -1556,6 +2108,14 @@ impl GameState {
         let species = o.species_localised.clone().unwrap_or_else(|| o.species.clone());
         // mark on the body
         if let Some(body) = self.exploration.systems.get_mut(&o.system_address).and_then(|s| s.bodies.get_mut(&o.body)) {
+            if body.organics.is_empty() && !body.prediction_at.is_zero() && body.prediction_at < ts
+                && !body.predictions.is_empty() {
+                let mut ranked: Vec<_> = body.predictions.iter().map(|p| (p.species.clone(), p.likelihood)).collect();
+                ranked.sort_by(|a,b| b.1.total_cmp(&a.1));
+                body.before_sampling = Some(Box::new(crate::exploration::PredictionSnapshot {
+                    at: body.prediction_at, dss: !body.genus_symbols.is_empty(), ranked,
+                }));
+            }
             let genus = o.genus_localised.clone().unwrap_or_default();
             let entry = match body.organics.iter().position(|x| x.species_symbol == o.species) {
                 Some(i) => &mut body.organics[i],
@@ -1586,6 +2146,11 @@ impl GameState {
                 self.feed(ts, "ScanOrganic", format!("Sample 1/3: {species}"));
                 alerts.push_with(|| {
                     let mut a = Alert::new(ts, AlertKind::Exobiology, Priority::Normal, format!("{species}: sample 1 of 3"));
+                    a.organic = Some(crate::alerts::OrganicNotice::FirstSample {
+                        base: self.exobio.current.as_ref().and_then(|c| c.value),
+                        previous_records: self.exobio.latest_analysis.iter()
+                            .filter(|((_, _, symbol, _), at)| symbol == &o.species && **at < ts).count(),
+                    });
                     if let Some(r) = range {
                         a = a.detail(format!("Move at least {r} m before the next sample")).speak(format!("Sample one logged. Move {r} metres."));
                     }
@@ -1602,16 +2167,52 @@ impl GameState {
                 let payout = rec.expected_payout();
                 self.feed(ts, "ScanOrganic", format!("Analysed {species}: {} Cr base", compact_credits(rec.value)));
                 alerts.push_with(|| {
-                    Alert::new(ts, AlertKind::Exobiology, Priority::High, format!("Analysis complete: {species}"))
+                    let mut alert = Alert::new(ts, AlertKind::Exobiology, Priority::High, format!("Analysis complete: {species}"))
                         .detail(format!(
                             "{} Cr{}",
                             group_digits(rec.value),
                             if rec.bonus_expected { format!(" base ({} if first logged)", compact_credits(payout)) } else { " base".into() }
                         ))
-                        .speak(format!("Analysis complete. {species}. Base value {}.", spoken_credits(rec.value)))
+                        .speak(format!("Analysis complete. {species}. Base value {}.", spoken_credits(rec.value)));
+                    alert.organic = Some(crate::alerts::OrganicNotice::Complete);
+                    alert
                 });
             }
         }
+    }
+
+    fn local_body(&self, address: u64, system: &str, ts: Timestamp) -> bool {
+        address != 0 && address == self.location.system_address && !self.location.hyperspace
+            && ts >= self.location.last_arrival && ts >= self.session.start
+            && (system.is_empty() || system.eq_ignore_ascii_case(&self.location.system))
+    }
+
+    fn body_matches(&self, address: u64, id: u32, name: &str) -> bool {
+        address != 0 && !name.trim().is_empty()
+            && self.exploration.systems.get(&address).and_then(|s| s.bodies.get(&id))
+                .is_none_or(|b| b.name.is_empty() || b.name == name)
+            && !(self.location.system_address == address && self.location.body_id == Some(id)
+                && self.location.body.as_deref().is_some_and(|n| n != name))
+    }
+
+    fn reference_location(&mut self, ts: Timestamp) {
+        let loc = &self.location;
+        self.survey_reference = loc.body_id.zip(loc.body.as_deref())
+            .filter(|&(id, name)| !loc.docked && self.local_body(loc.system_address, "", ts)
+                && loc.body_type.as_deref().is_none_or(|kind| kind == "Planet")
+                && self.body_matches(loc.system_address, id, name))
+            .map(|(id, _)| (loc.system_address, id, ts));
+    }
+
+    fn at_planet(&mut self, ctx: &EventCtx<'_>, name: &str, id: u32) {
+        let loc = &mut self.location;
+        if loc.body_id != Some(id) || loc.body.as_deref() != Some(name) {
+            loc.clear_body();
+        }
+        loc.body = (!name.trim().is_empty()).then(|| name.to_owned());
+        loc.body_id = has_journal_body_id(ctx, id).then_some(id);
+        loc.body_type = Some("Planet".into());
+        self.reference_location(ctx.ts);
     }
 
     fn observe_local_cruise(&mut self, event: &ev::Supercruise) {
@@ -1620,7 +2221,16 @@ impl GameState {
             || !event.star_system.is_empty() && !loc.system.eq_ignore_ascii_case(&event.star_system)
         {
             self.journal_arrival_in_session = false;
+            self.journal_docking_in_scope = false;
+            self.exploration.current = None;
+            loc.star_pos = None;
+            loc.station = None;
+            loc.docked = false;
         } else if event.system_address != 0 && self.journal_arrival_in_session {
+            // A cancelled jump may return to local cruise without an arrival.
+            if loc.hyperspace && self.exploration.systems.contains_key(&event.system_address) {
+                self.exploration.current = Some(event.system_address);
+            }
             loc.hyperspace = false;
             self.pending_star_class = None;
         }
@@ -1637,16 +2247,41 @@ impl GameState {
             Companion::Market(m, _) => self.market = Some(m.clone()),
             Companion::Outfitting(o, _) => self.outfitting = Some(o.clone()),
             Companion::Shipyard(s, _) => self.shipyard = Some(s.clone()),
-            Companion::NavRoute(r, _) => {
+            Companion::NavRoute(r, raw) => {
+                if r.timestamp < self.route_evidence_at()
+                    || self.route_pending_at.is_some_and(|at| r.timestamp != at)
+                    || self.route_clear_at.is_some_and(|at| r.timestamp <= at && r.event != "NavRouteClear")
+                {
+                    return;
+                }
+                self.route_pending_at = None;
+                self.route_record = Some(r.clone());
+                self.route_clear_at = (r.event == "NavRouteClear").then_some(r.timestamp);
+                self.route_missing_positions.clear();
+                // RouteHop defaults absent StarPos to zero. Preserve real zero coordinates.
+                if r.route.iter().any(|h| h.star_pos == [0.; 3]) {
+                    let file = serde_json::from_str::<serde_json::Value>(raw).ok();
+                    for (i, hop) in r.route.iter().enumerate() {
+                        if hop.star_pos == [0.; 3] && file.as_ref().and_then(|v| v["Route"][i].get("StarPos")).is_none() {
+                            self.route_missing_positions.push(i);
+                        }
+                    }
+                }
                 self.nav_route_revision = self.nav_route_revision.wrapping_add(1);
                 if r.route.is_empty() || r.event == "NavRouteClear" {
                     self.nav_route.clear();
                 } else {
                     self.nav_route = r.route.clone();
-                    // The route starts with the system it was plotted from: while still there, that's already behind.
-                    if self.nav_route.first().is_some_and(|h| h.system_address == self.location.system_address) {
-                        self.nav_route.remove(0);
+                    // Rebuild progress on restart or a repeated file notification. The first
+                    // occurrence is the plotted origin, never a subsequent return to it.
+                    let mut consumed = self.route_visits().last().map_or(0, |i| i + 1);
+                    if consumed == 0 && self.location.system_address != 0
+                        && r.route[0].system_address == self.location.system_address
+                        && r.route[0].star_system.eq_ignore_ascii_case(&self.location.system)
+                    {
+                        consumed = 1;
                     }
+                    self.nav_route.drain(..consumed);
                 }
             }
             Companion::ModulesInfo(m, _) => self.modules_info = Some(m.clone()),
@@ -1674,6 +2309,24 @@ impl GameState {
         }
     }
 
+    fn defensive_edges(&mut self, st: &Status, live: bool, now: Timestamp, alerts: &mut Alerts) {
+        let ts = st.timestamp;
+        if !live || !self.in_own_main_ship() || self.location.hyperspace
+            || ts.is_zero() || ts < self.last_event.max(self.session.start)
+            || ts <= self.fleet.measurements.since || !(0..=30).contains(&now.secs_since(ts))
+            || st.reported_vehicle() != nexus_journal::companion::ReportedVehicle::MainShip
+            || st.has(flags::DOCKED | flags::LANDED | flags::IN_SRV | flags::IN_FIGHTER)
+        {
+            self.defensive_status = None;
+            return;
+        }
+        let Some((prior, mask)) = self.defensive_status.replace((ts, st.flags)) else { return };
+        if !(0..=30).contains(&ts.secs_since(prior)) { return; }
+        if mask & flags::SHIELDS_UP != 0 && !st.has(flags::SHIELDS_UP) {
+            alerts.push(Alert::new(ts, AlertKind::Combat, Priority::Critical, "Shields down").speak("Shields down."));
+        }
+    }
+
     fn on_status(&mut self, st: &Status, live: bool, alerts: &mut Alerts) {
         let passenger = self.location.passenger_context(
             st.has2(flags2::IN_TAXI),
@@ -1684,9 +2337,14 @@ impl GameState {
         // Status has no ship ID and second-resolution timestamps. Require it to be strictly newer
         // than the scope boundary, even when a journal event has already confirmed the cockpit.
         if st.timestamp >= self.last_event && st.timestamp > self.fleet.measurements.since {
-            let own_cockpit = st.has(flags::IN_MAIN_SHIP)
+            use nexus_journal::companion::ReportedVehicle;
+            // A confirmed host still pilots their own ship. passenger_context rejects guests.
+            let own_cockpit = matches!(
+                st.reported_vehicle(),
+                ReportedVehicle::MainShip | ReportedVehicle::Multicrew
+            ) && st.has(flags::IN_MAIN_SHIP)
                 && !st.has(flags::IN_SRV | flags::IN_FIGHTER)
-                && !st.has2(flags2::ON_FOOT) && !passenger
+                && !passenger
                 && self.fleet.left_at.is_none() && !self.at_main_menu && !self.game_stopped()
                 && (st.timestamp > self.last_event || self.fleet.measurements.fuel_own_cockpit);
             self.fleet.dashboard_fuel_context(own_cockpit, st.timestamp);
@@ -1694,7 +2352,9 @@ impl GameState {
                 self.fleet.observe_dashboard_fuel(st.fuel.and_then(|fuel| fuel.main), st.timestamp);
             }
         }
+        self.defensive_edges(st, live, Timestamp::now(), alerts);
         if !st.is_in_game() {
+            self.prev_flags = 0;
             return;
         }
         self.location.on_status(st);
@@ -1709,9 +2369,17 @@ impl GameState {
             self.fleet.fuel_main = f.main.unwrap_or_default();
             self.fleet.fuel_reservoir = f.reservoir;
         }
-        if let Some(b) = st.balance {
+        if let Some(b) = st.balance.filter(|v| *v>=0)
+            && st.timestamp >= self.history.credit_observed_at.max(self.cmdr.last_login)
+            && self.history.credit_adjusted_at.is_none_or(|at|st.timestamp>at) {
             self.cmdr.credits = b;
             self.history.credit_sample(st.timestamp, b);
+        }
+        if live && let Some(state) = st.legal_state.as_deref()
+            && !state.is_empty() && self.legal_state.as_deref() != Some(state)
+            && !state.eq_ignore_ascii_case("clean") {
+            alerts.push_with(|| Alert::new(st.timestamp, AlertKind::Commander, Priority::High,
+                format!("Legal status · {state}")).speak(format!("Legal status {state}")));
         }
         if st.legal_state.is_some() {
             self.legal_state = st.legal_state.clone();
@@ -1722,11 +2390,11 @@ impl GameState {
         if live && prev != 0 {
             let ts = st.timestamp;
             if rising(flags::LOW_FUEL) && !passenger {
-                alerts.push(
-                    Alert::new(ts, AlertKind::Navigation, Priority::High, "Fuel low")
-                        .detail(format!("{:.1} t remaining", self.fleet.fuel_main))
-                        .speak("Warning. Fuel low."),
-                );
+                let mut warning = Alert::new(ts, AlertKind::Navigation, Priority::High, "Fuel low").speak("Warning. Fuel low.");
+                if let Some(amount) = st.fuel.and_then(|fuel| fuel.main).filter(|v| v.is_finite() && *v >= 0.0) {
+                    warning = warning.detail(format!("{amount:.1} t remaining"));
+                }
+                alerts.push(warning);
             }
             if rising(flags::BEING_INTERDICTED) {
                 alerts.push(Alert::new(ts, AlertKind::Combat, Priority::High, "Being interdicted").speak("Interdiction attempt."));
@@ -1807,14 +2475,25 @@ impl GameState {
 
     /// Where the commander is on the body right now (Status.json), with its radius; None away from a body, or when
     /// Status.json is about another body than the journal's.
-    fn surface_fix(&self) -> Option<crate::mining::Fix> {
-        let st = self.status.as_ref()?;
+    pub fn surface_status(&self) -> Option<&Status> {
+        let loc = &self.location;
+        let st = self.status.as_deref()?;
+        let body = st.body_name.as_deref()?;
         let (lat, lon) = st.lat_lon()?;
-        let radius_m = st.planet_radius.filter(|r| *r > 0.0)?;
-        if let (Some(a), Some(b)) = (&st.body_name, &self.location.body) && a != b {
-            return None;
-        }
-        Some(crate::mining::Fix { lat, lon, radius_m })
+        if !self.journal_arrival_in_session || loc.hyperspace || loc.last_arrival < self.session.start
+            || loc.system_address == 0 || loc.body_id.is_none() || body.trim().is_empty()
+            || !loc.body.as_deref()?.eq_ignore_ascii_case(body)
+            || st.timestamp.is_zero() || st.timestamp < loc.last_arrival
+            || !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon)
+            || !st.planet_radius.is_some_and(|r| r.is_finite() && r > 0.0)
+        { return None; }
+        Some(st)
+    }
+
+    fn surface_fix(&self, at: Timestamp) -> Option<crate::mining::Fix> {
+        let st = self.surface_status().filter(|s| s.timestamp <= at)?;
+        let (lat, lon) = st.lat_lon()?;
+        Some(crate::mining::Fix { lat, lon, radius_m: st.planet_radius? })
     }
 
     /// Distance from the current position to `pos` (ly), if we know where we are.
@@ -1942,7 +2621,7 @@ impl Model {
     }
 
     fn switch_to(&mut self, fid: &str, name: &str) {
-        if fid.contains('\0') || fid.is_empty() && name.is_empty() {
+        if fid.contains('\0') || fid.trim()!=fid || fid.is_empty() && name.trim().is_empty() {
             self.begin_journal_session(self.session_start);
             return;
         }
@@ -1955,41 +2634,23 @@ impl Model {
             && self.active.as_deref() == Some(&provisional)
             && self.commanders.get(&provisional).is_some_and(|gs| gs.cmdr.name.eq_ignore_ascii_case(name))
             && !self.commanders.contains_key(fid)
-            && let Some(mut gs) = self.commanders.remove(&provisional)
+            && let Some(previous) = self.commanders.remove(&provisional)
         {
-            // A matching name can carry forward gameplay context but cannot attest private history.
-            gs.cmdr.credits = 0;
-            gs.cmdr.last_login = Timestamp::default();
-            gs.cmdr.game_mode.clear();
-            gs.cmdr.ranks = Default::default();
-            gs.cmdr.progress = Default::default();
-            gs.cmdr.promoted.clear();
-            gs.cmdr.reputation = Default::default();
-            gs.cmdr.rank_fields = 0;
-            gs.cmdr.progress_fields = 0;
-            gs.cmdr.reputation_fields = 0;
-            gs.cmdr.engineers.clear();
-            gs.cmdr.statistics = None;
-            gs.cmdr.statistics_at = Timestamp::default();
-            gs.cmdr.legacy_smuggling = Default::default();
-            gs.cmdr.powerplay = None;
-            gs.cmdr.powerplay_observed = false;
-            gs.cmdr.squadron = None;
-            gs.cmdr.squadron_observed = false;
-            gs.history.ledger.clear();
-            gs.history.credit_samples.clear();
-            gs.history.credit_observed_at = Timestamp::default();
-            gs.history.credit_adjusted_at = None;
-            gs.history.deeds.clear();
-            gs.objective_facts = ObjectiveFacts { inherited_samples: !gs.exobio.unsold.is_empty(), ..Default::default() };
-            gs.fleet = Default::default();
-            gs.inventory.cargo = Default::default();
-            gs.inventory.ship_locker = Default::default();
-            gs.inventory.backpack = Default::default();
-            gs.inventory.suit_loadouts.clear();
-            gs.inventory.current_suit_loadout = None;
-            gs.inventory.suit_loadouts_at = Timestamp::default();
-            gs.inventory.selected_suit_at = Timestamp::default();
+            // A name match only carries journal metadata and unverified sample context.
+            // Start fresh so future private fields cannot silently acquire a new owner.
+            let mut gs = GameState::default();
+            gs.cmdr.game_version = previous.cmdr.game_version;
+            gs.cmdr.game_build = previous.cmdr.game_build;
+            gs.cmdr.language = previous.cmdr.language;
+            gs.cmdr.horizons = previous.cmdr.horizons;
+            gs.cmdr.odyssey = previous.cmdr.odyssey;
+            gs.exploration.set_odyssey(gs.cmdr.odyssey);
+            gs.mining.drops = self.mining_drops.clone();
+            gs.exobio.unsold = previous.exobio.unsold;
+            gs.objective_facts.inherited_samples = !gs.exobio.unsold.is_empty();
+            if let Some(&cutoff) = self.exobio_cleared.get(fid) {
+                gs.exobio.clear(cutoff);
+            }
             self.commanders.insert(key.clone(), gs);
         }
         self.tentative_owner = fid.is_empty().then(|| key.clone());
@@ -2036,9 +2697,29 @@ impl Model {
                 gs.fleet.select_ship(None, ctx.ts);
                 gs.fleet.left_at = None;
                 gs.refined_cargo.clear();
-                gs.depot_docking_in_scope = false;
+                gs.purchased_cargo.clear();
+                gs.journal_docking_in_scope = false;
+                if gs.route_record.is_some() || gs.route_pending_at.is_some()
+                    || gs.route_clear_at.is_some() || !gs.nav_route.is_empty()
+                {
+                    gs.retire_route();
+                }
+                // A partial Location with the same address must not recover a
+                // previous login's coordinates through on_arrival.
+                gs.location.star_pos = None;
+                gs.exploration.current = None;
+                gs.location.hyperspace = false;
+                gs.jump_started = Timestamp::ZERO;
+                gs.pending_star_address = None;
+                gs.pending_star_class = None;
+                gs.location.station = None;
+                gs.location.docking = None;
+                gs.location.docked = false;
+                gs.departure = None;
                 gs.mining.end_session();
                 gs.journal_login_in_session = false;
+                gs.location.clear_body();
+                gs.survey_reference = None;
                 gs.journal_arrival_in_session = false;
                 gs.inventory.selected_suit_at = Timestamp::default();
                 gs.inventory.backpack.observed = [None; 4];
@@ -2130,8 +2811,342 @@ mod dashboard_fuel_tests {
         model.apply(&EventCtx { ts: Timestamp(ts), name, line, live: false }, &event, &mut Alerts::default());
     }
 
+    #[test]
+    fn vista_receipts_require_amounts_and_ignore_reordered_replay() {
+        let mut model = Model::default();
+        journal(&mut model, 10, "LoadGame", r#"{"Commander":"A","FID":"F1","Credits":500}"#);
+        journal(&mut model, 11, "ScanOrganic", r#"{"ScanType":"Analyse","SystemAddress":100,"Body":2,"Species":"$Codex_Ent_Stratum_07_Name;"}"#);
+        journal(&mut model, 12, "SellOrganicData", r#"{"MarketID":52,"BioData":[{"Species":"$Codex_Ent_Stratum_07_Name;","Value":100}]}"#);
+        let bio = &model.active().unwrap().exobio;
+        assert!(bio.receipts.is_empty());
+        assert_eq!(bio.unsold.len(), 1);
+        assert_eq!(bio.doubtful_sales().count(), 1);
+        let first = r#"{"Species":"$Codex_Ent_Stratum_07_Name;","Value":100,"Bonus":0}"#;
+        let second = r#"{"Species":"B","Value":30,"Bonus":120}"#;
+        for (a, b) in [(first, second), (second, first)] {
+            journal(&mut model, 13, "SellOrganicData", &format!(r#"{{"MarketID":52,"BioData":[{a},{b}]}}"#));
+        }
+        let gs = model.active().unwrap();
+        assert_eq!(gs.exobio.receipts.len(), 1);
+        assert_eq!(gs.exobio.receipts[0].samples.len(), 2);
+        assert_eq!(gs.cash_flow().receipts, 250);
+        assert_eq!(gs.objective_facts.organic_proceeds().0, 250);
+    }
+
+    #[test]
+    fn target_lock_uses_latest_stage_and_clears_on_unlock_and_departure() {
+        let mut gs = GameState::default();
+        gs.fleet.current_ship_id = Some(7);
+        gs.journal_arrival_in_session = true;
+        let mut alerts = Alerts::disabled();
+        let apply = |gs: &mut GameState, alerts: &mut Alerts, ts, live, line: &str| {
+            let name = "ShipTargeted";
+            gs.apply(&EventCtx { ts: Timestamp(ts), name, line, live }, &Event::parse(name, line).unwrap(), alerts);
+        };
+        let scan = r#"{"TargetLocked":true,"Ship":"Anaconda","Faction":"Blue"}"#;
+        apply(&mut gs, &mut alerts, 1, false, scan);
+        assert!(gs.ship_target.is_none());
+        apply(&mut gs, &mut alerts, 2, true, scan);
+        assert_eq!(gs.ship_target.as_ref().unwrap().1.faction.as_deref(), Some("Blue"));
+        apply(&mut gs, &mut alerts, 3, true, r#"{"TargetLocked":true,"Ship":"Viper"}"#);
+        assert!(gs.ship_target.as_ref().unwrap().1.faction.is_none());
+        apply(&mut gs, &mut alerts, 4, true, r#"{"TargetLocked":false}"#);
+        assert!(gs.ship_target.is_none());
+        apply(&mut gs, &mut alerts, 5, true, scan);
+        gs.apply(&EventCtx { ts: Timestamp(6), name: "StartJump", line: "{}", live: true }, &Event::Other, &mut alerts);
+        assert!(gs.ship_target.is_none());
+    }
+
+    #[test]
+    fn defensive_alerts_require_recent_live_own_ship_evidence() {
+        let mut gs = GameState::default();
+        gs.fleet.current_ship_id = Some(7);
+        let mut alerts = Alerts::live();
+        let mut sample = |when, now, up, reported, live| {
+            let status = Status { timestamp: Timestamp(when), flags2_reported: reported,
+                flags: flags::IN_MAIN_SHIP | if up { flags::SHIELDS_UP } else { 0 }, ..Default::default() };
+            gs.defensive_edges(&status, live, Timestamp(now), &mut alerts);
+        };
+        sample(1, 1, false, true, true);
+        sample(2, 2, true, true, false);
+        sample(3, 3, false, true, true);
+        sample(4, 4, true, true, true);
+        sample(5, 5, false, false, true);
+        sample(6, 6, false, true, true);
+        sample(7, 50, true, true, true);
+        sample(50, 50, false, true, true);
+        sample(51, 51, true, true, true);
+        sample(52, 52, false, true, true);
+        sample(53, 53, false, true, true);
+        assert_eq!(alerts.items.len(), 1);
+        assert_eq!(alerts.items[0].title, "Shields down");
+        let ts = Timestamp::now();
+        for (live, target) in [(false, "You"), (true, "Fighter"), (true, "You"), (true, "You")] {
+            let line = format!(r#"{{"Target":"{target}"}}"#);
+            gs.apply(&EventCtx { ts, name: "UnderAttack", line: &line, live }, &Event::Other, &mut alerts);
+        }
+        assert_eq!(alerts.items.len(), 2);
+        assert_eq!(alerts.items[1].title, "Under attack");
+        assert!(alerts.items.iter().all(|a| a.priority == Priority::Critical && a.speech.is_some()));
+    }
+
+    #[test]
+    fn purchase_lot_settles_partial_sale_and_transfer_without_double_spending() {
+        let mut m = Model::default();
+        journal(&mut m,10,"LoadGame",r#"{"Commander":"A","FID":"F1","ShipID":1,"Ship":"adder"}"#);
+        journal(&mut m,11,"Location",r#"{"StarSystem":"Sol","SystemAddress":42}"#);
+        journal(&mut m,12,"Cargo",r#"{"Vessel":"Ship","Inventory":[{"Name":"silver","Count":1}]}"#);
+        for good in ["gold","silver"] {
+            journal(&mut m,13,"MarketBuy",&format!(r#"{{"Type":"{good}","Count":10,"TotalCost":1000,"BuyPrice":100}}"#));
+        }
+        journal(&mut m,14,"MarketSell",r#"{"Type":"gold","Count":4,"TotalSale":600}"#);
+        journal(&mut m,15,"CarrierStats",r#"{"CarrierID":55,"CarrierType":"FleetCarrier","Callsign":"AAA-123"}"#);
+        journal(&mut m,16,"Docked",r#"{"StationName":"AAA-123","StationType":"FleetCarrier","MarketID":55,"StarSystem":"Sol","SystemAddress":42}"#);
+        journal(&mut m,17,"CargoTransfer",r#"{"Transfers":[{"Type":"Gold","Direction":"ToCarrier","Count":6},{"Type":"Silver","Direction":"ToCarrier","Count":2}]}"#);
+        let g=m.active().unwrap();
+        let line=&g.financial.commodities["gold"];
+        assert_eq!((line.matched_purchase,line.margin,line.basis),(4,200,400));
+        let moves=&g.financial.carrier_movements;
+        assert_eq!((moves[0].purchase_cost,moves[1].purchase_cost),(Some(600),None));
+        assert_eq!(g.cash_flow().movement,-1400);
+    }
+
+    #[test]
+    fn carrier_movements_need_a_confirmed_dock_and_do_not_retain_refinement() {
+        let mut m = Model::default();
+        journal(&mut m, 10, "LoadGame", r#"{"Commander":"A","FID":"F1","ShipID":1,"Ship":"adder"}"#);
+        journal(&mut m, 11, "Location", r#"{"StarSystem":"Sol","SystemAddress":42}"#);
+        journal(&mut m, 11, "Cargo", r#"{"Vessel":"Ship","Inventory":[]}"#);
+        journal(&mut m, 12, "MiningRefined", r#"{"Type":"gold"}"#);
+        assert_eq!(m.active().unwrap().refined_holding("gold"), Some(1));
+        let transfer = r#"{"Transfers":[{"Type":"Gold","Direction":"ToCarrier","Count":1}]}"#;
+        journal(&mut m, 13, "CargoTransfer", transfer);
+        assert_eq!(m.active().unwrap().refined_holding("gold"), None);
+        assert!(m.active().unwrap().inventory.cargo.updated.is_zero());
+        journal(&mut m, 12, "Cargo", r#"{"Vessel":"Ship","Inventory":[]}"#);
+        assert!(m.active().unwrap().inventory.cargo.updated.is_zero());
+        journal(&mut m, 14, "Cargo", r#"{"Vessel":"Ship","Inventory":[]}"#);
+        assert_eq!(m.active().unwrap().inventory.cargo.updated, Timestamp(14));
+        journal(&mut m, 14, "CarrierStats", r#"{"CarrierID":55,"CarrierType":"FleetCarrier","Callsign":"AAA-123"}"#);
+        journal(&mut m, 15, "Docked", r#"{"StationName":"AAA-123","StationType":"FleetCarrier","MarketID":55,"StarSystem":"Sol","SystemAddress":42}"#);
+        for _ in 0..2 { journal(&mut m, 16, "CargoTransfer", transfer); }
+        journal(&mut m, 17, "CargoTransfer", r#"{"Transfers":[{"Type":"Gold","Direction":"toship","Count":3}]}"#);
+        journal(&mut m, 18, "Undocked", r#"{"StationName":"AAA-123","MarketID":55}"#);
+        journal(&mut m, 19, "CargoTransfer", transfer);
+        let rows = &m.active().unwrap().financial.carrier_movements;
+        assert_eq!(rows.iter().map(|r| (r.market_id, r.tonnes)).collect::<Vec<_>>(), [(55, 1), (55, -3)]);
+    }
+
+    #[test]
+    fn session_claims_and_conflict_evidence_reset_without_losing_holdings() {
+        let mut model = Model::default();
+        let login = r#"{"Commander":"A","FID":"F1","Credits":500}"#;
+        let bond = r#"{"Reward":75,"AwardingFaction":"Red","VictimFaction":"Blue"}"#;
+        journal(&mut model, 10, "LoadGame", login);
+        journal(&mut model, 11, "FactionKillBond", bond);
+        journal(&mut model, 12, "Location", r#"{"StarSystem":"Sol","SystemAddress":42}"#);
+        for _ in 0..2 { journal(&mut model, 13, "FactionKillBond", bond); }
+        journal(&mut model, 14, "RedeemVoucher", r#"{"Type":"bounty","Amount":200}"#);
+        let f = &model.active().unwrap().financial;
+        assert_eq!(f.conflict_awards.len(), 1);
+        assert_eq!(f.conflict_awards[0].address, 42);
+        assert_eq!((f.session_bonds.awarded, f.session_bounties.redeemed), (150, 200));
+        journal(&mut model, 20, "LoadGame", login);
+        let f = &model.active().unwrap().financial;
+        assert!(f.conflict_awards.is_empty());
+        assert_eq!((f.session_bonds.awarded, f.session_bounties.redeemed), (0, 0));
+        assert_eq!((f.bonds.awarded, f.bounties.redeemed), (150, 200));
+    }
+
+    #[test]
+    fn combat_replay_keeps_awards_out_of_cash_and_deduplicates_redemptions() {
+        let mut model = Model::default();
+        journal(&mut model, 10, "LoadGame", r#"{"Commander":"A","FID":"F1","Credits":500}"#);
+        for _ in 0..2 {
+            journal(&mut model, 11, "Bounty", r#"{"TotalReward":200}"#);
+            journal(&mut model, 12, "FactionKillBond", r#"{"Reward":75}"#);
+        }
+        let g = model.active().unwrap();
+        assert_eq!(g.session_deeds().count(), 2);
+        assert_eq!((g.financial.bounties.awarded, g.financial.bonds.awarded), (200, 75));
+        assert_eq!(g.cash_flow().current(), Some(500));
+        for _ in 0..2 {
+            journal(&mut model, 13, "RedeemVoucher", r#"{"Type":"bounty","Amount":200}"#);
+            journal(&mut model, 14, "RepairAll", r#"{"Cost":50}"#);
+            journal(&mut model, 15, "BuyAmmo", r#"{"Cost":10}"#);
+        }
+        let g = model.active().unwrap();
+        assert_eq!(g.financial.bounties.redeemed, 200);
+        assert_eq!(g.financial.bonds.awarded, 75);
+        assert_eq!(g.cash_flow().current(), Some(640));
+        assert_eq!(g.session_ledger().count(), 3);
+    }
+
+    #[test]
+    fn financial_redemption_and_uncertain_samples() {
+        let mut model=Model::default();
+        journal(&mut model,10,"LoadGame",r#"{"Commander":"A","FID":"F1","Credits":500}"#);
+        let sample = r#"{"ScanType":"Analyse","SystemAddress":100,"Body":2,"Species":"$Codex_Ent_Stratum_07_Name;"}"#;
+        journal(&mut model,11,"ScanOrganic",sample);
+        let g=model.active().unwrap();
+        assert_eq!(g.objective_sample_estimate(),Some(19_010_800));
+        assert_eq!(g.cash_flow().current(),Some(500));
+        for _ in 0..2 {
+            journal(&mut model,12,"SellOrganicData",r#"{"MarketID":52,"BioData":[{"Species":"$Codex_Ent_Stratum_07_Name;","Value":19010800,"Bonus":0}]}"#);
+        }
+        let g=model.active().unwrap();
+        assert!(g.exobio.unsold.is_empty());
+        assert_eq!(g.cash_flow().receipts,19_010_800);
+        journal(&mut model,13,"ScanOrganic",&sample.replace("100","101"));
+        journal(&mut model,14,"SellOrganicData",r#"{"MarketID":52,"BioData":[]}"#);
+        let g=model.active().unwrap();
+        assert_eq!(g.exobio.unsold.len(),1);
+        assert!(g.objective_sample_estimate().is_none());
+        assert_eq!(g.cash_flow().current(),Some(19_011_300));
+    }
+
+    #[test]
+    fn financial_same_timestamp_distinct_lines_and_same_opening() {
+        let mut m=Model::default();
+        let login=r#"{"Commander":"A","FID":"F1","Credits":1000}"#;
+        journal(&mut m,10,"LoadGame",login);
+        journal(&mut m,11,"RepairAll",r#"{"Cost":90}"#);
+        journal(&mut m,11,"RefuelAll",r#"{"Amount":2,"Cost":90}"#);
+        assert_eq!(m.active().unwrap().cash_flow().operating(),180);
+        journal(&mut m,12,"Shutdown","{}");
+        journal(&mut m,13,"LoadGame",login);
+        journal(&mut m,11,"RepairAll",r#"{"Cost":90}"#);
+        let g=m.active().unwrap();
+        assert_eq!(g.history.credit_samples.len(),1);
+        assert_eq!(g.cash_flow().opening,Some(1000));
+        assert_eq!(g.cash_flow().unexplained,Some(0));
+        assert_eq!(g.session_ledger().count(),0);
+    }
+
+    #[test]
+    fn limpet_price_needs_a_current_ship_and_intact_receipt() {
+        let mut m = Model::default();
+        journal(&mut m, 10, "LoadGame", r#"{"Commander":"A","FID":"F1","Ship":"sidewinder","ShipID":7}"#);
+        journal(&mut m, 11, "Loadout", r#"{"Ship":"sidewinder","ShipID":7,"Modules":[]}"#);
+        journal(&mut m, 12, "BuyDrones", r#"{"TotalCost":300,"Count":3}"#);
+        assert_eq!(m.active().unwrap().limpet_unit_cost(), Some((Timestamp(12),100)));
+        m.active_mut().unwrap().fleet.current_ship_id = Some(9);
+        assert_eq!(m.active().unwrap().limpet_unit_cost(), None);
+        m.active_mut().unwrap().fleet.current_ship_id = Some(7);
+        journal(&mut m, 13, "BuyDrones", r#"{"TotalCost":450}"#);
+        assert_eq!(m.active().unwrap().limpet_unit_cost(), None);
+    }
+
+    #[test]
+    fn financial_mixed_activity_rebuild_corrections_and_scope() {
+        let mut model = Model::default();
+        let login = r#"{"Commander":"A","FID":"F1","Ship":"sidewinder","ShipID":7,"Credits":10000}"#;
+        let buy = r#"{"MarketID":5,"Type":"gold","Count":10,"TotalCost":1000,"BuyPrice":100}"#;
+        let part = r#"{"MarketID":6,"Type":"gold","Count":4,"TotalSale":600,"AvgPricePaid":100}"#;
+        let load = |m: &mut Model| {
+            journal(m, 10, "LoadGame", login);
+            journal(m, 11, "Cargo", r#"{"Vessel":"Ship","Count":2,"Inventory":[{"Name":"silver","Count":2}]}"#);
+            journal(m, 12, "MarketBuy", buy);
+            journal(m, 13, "MarketSell", part);
+            journal(m, 14, "RefuelPartial", r#"{"Cost":50,"Amount":2}"#);
+            journal(m, 12, "MarketBuy", buy);
+            journal(m, 13, "MarketSell", part);
+            journal(m, 14, "RefuelPartial", r#"{"Amount":2,"Cost":50}"#);
+        };
+        load(&mut model);
+        let mut rebuilt = Model::default();
+        load(&mut rebuilt);
+        for m in [&model,&rebuilt] {
+            let g=m.active().unwrap();
+            let f=g.cash_flow();
+            let row = &g.financial.commodities["gold"];
+            assert_eq!((row.bought, row.spent, row.sold, row.gross, row.basis, row.margin), (10,1000,4,600,400,200));
+            assert_eq!(g.inventory.cargo.count("gold"),6);
+            assert_eq!((f.opening,f.current(),f.unexplained),(Some(10000),Some(9550),Some(0)));
+            assert_eq!((f.movement,f.margin,f.operating(),f.cost_sold),(-450,200,50,400));
+        }
+        let m=&mut rebuilt;
+        journal(m,15,"MarketSell",r#"{"MarketID":6,"Type":"gold","Count":6,"TotalSale":900,"AvgPricePaid":100}"#);
+        journal(m,16,"MarketSell",r#"{"MarketID":6,"Type":"silver","Count":2,"TotalSale":300}"#);
+        journal(m,17,"Bounty",r#"{"TotalReward":500}"#);
+        assert_eq!(m.active().unwrap().financial.bounties.awarded,500);
+        assert_eq!(m.active().unwrap().cash_flow().receipts,0);
+        for _ in 0..2 {journal(m,18,"RedeemVoucher",r#"{"Type":"bounty","Amount":400}"#);}
+        journal(m,19,"MissionAccepted",r#"{"MissionID":72,"Name":"Delivery","Reward":850}"#);
+        assert_eq!(m.active().unwrap().missions.active[&72].reward,Some(850));
+        for t in [20,21] {journal(m,t,"MissionCompleted",r#"{"MissionID":72,"Reward":800}"#);}
+        journal(m,22,"RepairAll",r#"{"Cost":60}"#);
+        journal(m,23,"BuyDrones",r#"{"TotalCost":40,"Count":2}"#);
+        journal(m,24,"PayFines",r#"{"Amount":25}"#);
+        journal(m,25,"ModuleBuy",r#"{"BuyPrice":1000}"#);
+        journal(m,26,"ShipyardTransfer",r#"{"TransferPrice":100}"#);
+        journal(m,27,"CarrierBankTransfer",r#"{"CarrierID":23,"Deposit":300}"#);
+        let g=m.active().unwrap();
+        let f=g.cash_flow();
+        assert!(!g.missions.active.contains_key(&72));
+        assert_eq!(g.inventory.cargo.total(),0);
+        let gold = &g.financial.commodities["gold"];
+        let silver = &g.financial.commodities["silver"];
+        assert_eq!((gold.costed, gold.basis, gold.margin), (10,1000,500));
+        assert_eq!((silver.sold, silver.costed, silver.unpriced), (2,0,300));
+        assert_eq!((f.sales,f.unpriced_sales,f.margin,f.receipts),(1800,300,500,1200));
+        assert_eq!((f.assets_bought,f.operating(),f.transfers),(1000,275,-300));
+        assert_eq!((g.financial.bounties.awarded,g.financial.bounties.redeemed),(0,400));
+        assert!(g.financial.bounties.uncertain);
+        assert_eq!((f.movement,f.current()),(425,Some(10425)));
+        status(m,28,flags::IN_MAIN_SHIP,0,r#","Balance":10500"#);
+        assert_eq!(m.active().unwrap().cash_flow().unexplained,Some(75));
+        journal(m,29,"LoadGame",r#"{"Commander":"B","FID":"F2","Credits":40}"#);
+        assert_eq!(m.active().unwrap().cash_flow().movement,0);
+        journal(m,30,"LoadGame",r#"{"Commander":"A","FID":"F1"}"#);
+        assert!(m.active().unwrap().financial.commodities.is_empty());
+        assert_eq!(m.active().unwrap().cash_flow().opening,None);
+        assert_eq!(m.active().unwrap().cash_flow().unexplained,None);
+    }
+
+    #[test]
+    fn late_inventory_and_financial_records_preserve_newer_evidence(){
+        let mut g=GameState::default();
+        g.cmdr.credits=1000;
+        g.history.credit_sample(Timestamp(20),1000);
+        g.money(Timestamp(12),LedgerCategory::Trade,-400,"late receipt");
+        assert_eq!(g.trade_capital(),Some(1000));
+        assert_eq!(g.history.ledger.len(),1);
+        g.money(Timestamp(21),LedgerCategory::Trade,-100,"current receipt");
+        let mut status=Status::parse(r#"{"Flags":0,"Balance":1000}"#).unwrap();
+        status.timestamp=Timestamp(21);
+        g.on_status(&status,false,&mut Alerts::disabled());
+        assert_eq!(g.trade_capital(),Some(900));
+        let hold=&mut g.inventory.cargo;
+        hold.snapshot(&[],Timestamp(20));
+        hold.adjust_at(Timestamp(25),"gold",None,4,None);
+        hold.snapshot(&[],Timestamp(23));
+        hold.adjust_at(Timestamp(24),"gold",None,2,None);
+        assert_eq!(hold.count("gold"),4);
+        hold.snapshot(&[],Timestamp(26));
+        assert_eq!(hold.total(),0);
+    }
+
+    #[test]
+    fn hull_receipt_requires_matching_purchase_and_explicit_price() {
+        let mut game=GameState::default();
+        let mut apply=|at,name:&str,line:&str| {
+            let event=Event::parse(name,line).unwrap();
+            game.apply(&EventCtx{ts:Timestamp(at),name,line,live:false},&event,&mut Alerts::disabled());
+        };
+        apply(1,"ShipyardBuy",r#"{"ShipType":"python","ShipPrice":42000}"#);
+        apply(2,"ShipyardNew",r#"{"ShipType":"anaconda","NewShipID":1}"#);
+        apply(3,"ShipyardBuy",r#"{"ShipType":"python"}"#);
+        apply(4,"ShipyardNew",r#"{"ShipType":"python","NewShipID":2}"#);
+        apply(5,"ShipyardBuy",r#"{"ShipType":"python","ShipPrice":42000}"#);
+        apply(6,"ShipyardNew",r#"{"ShipType":"python","NewShipID":3}"#);
+        apply(7,"ModuleBuy",r#"{"ShipID":3,"BuyPrice":123}"#);
+        assert_eq!(game.purchased_hulls,vec![(Timestamp(3),2,None),(Timestamp(5),3,Some(42000))]);
+        assert_eq!(game.fitting_expenses,vec![(Timestamp(7),Some(3),Some(123))]);
+    }
+
     fn status(model: &mut Model, ts: i64, flags: u32, flags2: u32, fuel: &str) {
-        let mut report: Status = serde_json::from_str(
+        let mut report = Status::parse(
             &format!(r#"{{"Flags":{flags},"Flags2":{flags2}{fuel}}}"#),
         ).unwrap();
         report.timestamp = Timestamp(ts);
@@ -2141,6 +3156,97 @@ mod dashboard_fuel_tests {
     fn reading(model: &Model) -> (Option<f64>, bool) {
         let evidence = &model.active().unwrap().fleet.measurements;
         (evidence.fuel, evidence.fuel_current)
+    }
+
+    #[test]
+    fn docking_requires_new_station_evidence_after_login_and_departure() {
+        let mut model = Model::default();
+        let login = r#"{"Commander":"A","FID":"F1","Ship":"sidewinder","ShipID":7}"#;
+        let dock = r#"{"StarSystem":"Other","SystemAddress":18,"StationName":"Port","MarketID":4}"#;
+        journal(&mut model, 10, "LoadGame", login);
+        journal(&mut model, 11, "Docked", dock);
+        assert!(model.active().unwrap().journal_docked());
+        journal(&mut model, 12, "LoadGame", login);
+        let g = model.active_mut().unwrap();
+        g.location.docked = true;
+        assert!(!g.journal_docked() && g.location.station.is_none());
+        assert_eq!(g.history.docks.len(), 1);
+        journal(&mut model, 13, "Docked", dock);
+        assert!(model.active().unwrap().journal_docked());
+        journal(&mut model, 14, "Undocked", dock);
+        let g = model.active_mut().unwrap();
+        g.location.docked = true;
+        assert!(!g.journal_docked());
+    }
+
+    #[test]
+    fn current_survey_requires_a_matching_visit_after_travel_or_login() {
+        let mut model = Model::default();
+        let login = r#"{"Commander":"A","FID":"F1","Ship":"sidewinder","ShipID":7}"#;
+        let here = r#"{"StarSystem":"First","SystemAddress":17,"StarPos":[1,2,3]}"#;
+        journal(&mut model, 10, "LoadGame", login);
+        journal(&mut model, 11, "Location", here);
+        journal(&mut model, 12, "StartJump", r#"{"JumpType":"Hyperspace","StarSystem":"Next","SystemAddress":18}"#);
+        assert_eq!(model.active().unwrap().exploration.current, None);
+        journal(&mut model, 13, "SupercruiseEntry", here);
+        assert_eq!(model.active().unwrap().exploration.current, Some(17));
+        journal(&mut model, 14, "SupercruiseExit", r#"{"StarSystem":"Next","SystemAddress":18}"#);
+        let gs = model.active().unwrap();
+        assert!(gs.exploration.current.is_none() && gs.location.star_pos.is_none());
+        journal(&mut model, 15, "Location", here);
+        journal(&mut model, 16, "LoadGame", login);
+        let gs = model.active().unwrap();
+        assert_eq!(gs.exploration.current, None);
+        assert!(gs.exploration.systems.contains_key(&17));
+    }
+
+    #[test]
+    fn docked_after_a_gap_retires_the_previous_arrival_without_erasing_scans() {
+        let mut model = Model::default();
+        journal(&mut model, 10, "LoadGame", r#"{"Commander":"A","FID":"F1","Ship":"sidewinder","ShipID":7}"#);
+        journal(&mut model, 11, "Location", r#"{"StarSystem":"First","SystemAddress":17,"Population":42}"#);
+        let g = model.active().unwrap();
+        assert!(g.journal_arrival_in_session && g.exploration.current_system().is_some());
+        journal(&mut model, 12, "Docked", r#"{"StarSystem":"Other","SystemAddress":18,"StationName":"Port","MarketID":4}"#);
+        let g = model.active().unwrap();
+        assert!(g.exploration.current_system().is_none() && !g.journal_arrival_in_session);
+        assert!(g.exploration.systems.contains_key(&17));
+        assert_eq!(g.location.info.population, 0);
+        assert_eq!(g.location.station.as_ref().unwrap().market_id, 4);
+    }
+
+    #[test]
+    fn arrival_class_requires_matched_jump_and_scoped_system(){
+        let mut model=Model::default();
+        let arrival=r#"{"StarSystem":"System","SystemAddress":42}"#;
+        journal(&mut model,10,"LoadGame",r#"{"Commander":"A","FID":"F1","Ship":"sidewinder","ShipID":7}"#);
+        journal(&mut model,11,"StartJump",r#"{"StarSystem":"System","SystemAddress":41,"StarClass":"N","JumpType":"Hyperspace"}"#);
+        journal(&mut model,12,"FSDJump",arrival);
+        assert_eq!(model.active().unwrap().recorded_arrival_class(),None);
+        journal(&mut model,13,"StartJump",r#"{"StarSystem":"System","SystemAddress":42,"StarClass":"F","JumpType":"Hyperspace"}"#);
+        journal(&mut model,14,"FSDJump",arrival);
+        journal(&mut model,15,"Location",arrival);
+        assert_eq!(model.active().unwrap().recorded_arrival_class(),Some("F"));
+        journal(&mut model,16,"LoadGame",r#"{"Commander":"B","FID":"F2","Ship":"sidewinder","ShipID":7}"#);
+        journal(&mut model,17,"Location",arrival);
+        assert_eq!(model.active().unwrap().recorded_arrival_class(),None);
+    }
+    #[test]
+    fn dashboard_fuel_does_not_import_unverified_vehicle_status() {
+        let mut model = Model::default();
+        journal(
+            &mut model,
+            10,
+            "LoadGame",
+            r#"{"Commander":"A","FID":"F1","Ship":"sidewinder","ShipID":7,"FuelLevel":1.5}"#,
+        );
+        let sample = Companion::parse(
+            nexus_journal::CompanionKind::Status,
+            r#"{"timestamp":"2026-09-05T00:13:31Z","event":"Status","Flags":16777216,"Fuel":{"FuelMain":99}}"#,
+        )
+        .unwrap();
+        model.apply_companion(&sample, false, &mut Alerts::default());
+        assert_eq!(reading(&model), (Some(1.5), false));
     }
 
     #[test]
@@ -2207,6 +3313,30 @@ mod dashboard_fuel_tests {
     }
 
     #[test]
+    fn dashboard_fuel_consumption_service_and_recovery() {
+        let mut m = Model::default();
+        let main = flags::IN_MAIN_SHIP;
+        journal(&mut m, 10, "LoadGame", r#"{"Commander":"A","FID":"F1","Ship":"sidewinder","ShipID":7,"Credits":5000}"#);
+        status(&mut m, 11, main, 0, r#","Fuel":{"FuelMain":5.0,"FuelReservoir":0.3}"#);
+        journal(&mut m, 12, "FSDJump", r#"{"StarSystem":"Stop","SystemAddress":20,"StarPos":[1,0,0],"JumpDist":1,"FuelLevel":3.5,"FuelUsed":1.5}"#);
+        assert_eq!(reading(&m), (Some(3.5), true));
+        journal(&mut m, 13, "RefuelPartial", r#"{"Amount":1.5,"Cost":100}"#);
+        assert_eq!(reading(&m), (Some(3.5), false));
+        assert_eq!(m.active().unwrap().cmdr.credits, 4900);
+        status(&mut m, 14, main, 0, r#","Fuel":{"FuelMain":5.0,"FuelReservoir":0}"#);
+        assert_eq!(reading(&m), (Some(5.), true));
+        journal(&mut m, 15, "FuelScoop", r#"{"Total":6.25,"Scooped":1.25}"#);
+        assert_eq!(reading(&m), (Some(6.25), true));
+        journal(&mut m, 16, "ReservoirReplenished", r#"{"FuelMain":6,"FuelReservoir":0.25}"#);
+        assert_eq!(reading(&m), (Some(6.), true));
+        journal(&mut m, 17, "RefuelAll", r#"{"Amount":2,"Cost":200}"#);
+        assert_eq!(reading(&m), (Some(6.), false));
+        assert_eq!(m.active().unwrap().cmdr.credits, 4700);
+        status(&mut m, 18, main, 0, r#","Fuel":{"FuelMain":8}"#);
+        assert_eq!(reading(&m), (Some(8.), true));
+    }
+
+    #[test]
     fn dashboard_fuel_distinguishes_partial_zero_and_prior_ship_or_session_evidence() {
         let mut model = Model::default();
         let main = flags::IN_MAIN_SHIP;
@@ -2253,6 +3383,44 @@ mod ed_4500_tests {
         let (ts, name) = nexus_journal::raw::scan_line(line).expect("event header");
         let event = Event::parse(name, line).expect("event");
         model.apply(&EventCtx { ts, name, line, live: false }, &event, &mut Alerts::default());
+    }
+
+    #[test]
+    fn legal_watch_separates_liabilities_from_payments() {
+        let mut m = Model::default();
+        apply(&mut m, r#"{"timestamp":"2026-12-09T00:00:02Z","event":"Commander","Name":"Alpha","FID":"F1"}"#);
+        apply(&mut m, r#"{"timestamp":"2026-12-09T00:00:03Z","event":"Undocked","StationName":"Jaques Station"}"#);
+        apply(&mut m, r#"{"timestamp":"2026-12-09T00:00:04Z","event":"CommitCrime","CrimeType":"recklessFlying","Faction":"A","Fine":1000,"Bounty":200}"#);
+        let debts = &m.active().unwrap().liabilities;
+        assert_eq!(debts.len(),2);
+        assert!(debts[0].label().contains("1,000 Cr") && debts[0].location.contains("Jaques"));
+        apply(&mut m, r#"{"timestamp":"2026-12-09T00:00:05Z","event":"PayFines","Faction":"B","Amount":1000}"#);
+        apply(&mut m, r#"{"timestamp":"2026-12-09T00:00:06Z","event":"PayFines","Faction":"A","Amount":300}"#);
+        assert_eq!(m.active().unwrap().liabilities[0].remaining,700);
+        apply(&mut m, r#"{"timestamp":"2026-12-09T00:00:07Z","event":"PayFines","AllFines":true,"Amount":700}"#);
+        assert!(m.active().unwrap().liabilities[0].bounty);
+        apply(&mut m, r#"{"timestamp":"2026-12-09T00:00:08Z","event":"PayBounties","Faction":"A","Amount":200}"#);
+        assert!(m.active().unwrap().liabilities.is_empty());
+    }
+
+    #[test]
+    fn name_match_cannot_transfer_receipts_claims_or_activity_to_a_new_fid() {
+        let mut m = Model::default();
+        apply(&mut m, r#"{"timestamp":"2026-12-09T00:00:00Z","event":"Commander","Name":"Alpha"}"#);
+        apply(&mut m, r#"{"timestamp":"2026-12-09T00:00:01Z","event":"SellOrganicData","MarketID":5,"BioData":[{"Genus":"A","Species":"B","Value":100,"Bonus":0}]}"#);
+        apply(&mut m, r#"{"timestamp":"2026-12-09T00:00:02Z","event":"ColonisationSystemClaim","StarSystem":"Gamma","SystemAddress":300}"#);
+        let old = m.active().unwrap();
+        assert_eq!(old.exobio.receipts.len(), 1);
+        assert_eq!(old.exobio.sold_total, 100);
+        assert_eq!(old.colonisation.claims.len(), 1);
+        assert!(old.feed.iter().any(|e| e.event == "SellOrganicData"));
+        apply(&mut m, r#"{"timestamp":"2026-12-09T00:00:03Z","event":"Commander","Name":"Alpha","FID":"F1"}"#);
+        let new = m.active().unwrap();
+        assert_eq!(new.cmdr.fid, "F1");
+        assert!(new.exobio.receipts.is_empty() && new.exobio.sales.is_empty());
+        assert_eq!(new.exobio.sold_total, 0);
+        assert!(new.colonisation.claims.is_empty());
+        assert!(!new.feed.iter().any(|e| e.event == "SellOrganicData"));
     }
 
     #[test]

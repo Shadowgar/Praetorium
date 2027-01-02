@@ -6,7 +6,12 @@ use nexus_model::exploration::Body;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Reason {
+    FuelReserve,
+    DriveChanged,
+    BoostUnconfirmed,
+    BoostRecorded,
     JournalGap,
+    MiningChanged,
     LocationUnverified,
     OriginChanged,
     ReturnToTarget,
@@ -21,6 +26,11 @@ enum Reason {
 impl Reason {
     fn guidance(self) -> &'static str {
         match self {
+            Self::FuelReserve => "Recorded main fuel is at or below the 10% comparison floor. Check current fuel and compare refill detours in Navigation before continuing.",
+            Self::DriveChanged => "Ship equipment changed or the recorded drive is unavailable. Confirm the loadout and review the route in Navigation.",
+            Self::BoostUnconfirmed => "The next plotted jump exceeds the recorded unboosted maximum. No current jet-cone event confirms a boost. Compare an unboosted replot in Navigation.",
+            Self::BoostRecorded => "The next jump exceeds recorded unboosted range. A jet-cone event was recorded. Verify charge in the cockpit or compare an unboosted replot in Navigation.",
+            Self::MiningChanged => "Check the approved ship, hold, equipment and buyer quote. A replacement starts a new lot and retains prior receipts in history. Review quantities and timing before approving.",
             Self::JournalGap => {
                 "Journal coverage could not be verified. Review a replacement once the current journal and a suitable destination are verified."
             }
@@ -102,6 +112,7 @@ pub(in crate::objectives) struct Inputs {
     balance: Option<(i64, Timestamp, bool)>,
     bodies: Vec<BodyInput>,
     searches: u64,
+    mining_observation: Option<(Timestamp,Timestamp,Timestamp,u64)>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -116,9 +127,42 @@ struct BodyInput {
     metrics_known: bool,
 }
 
+// Do not infer a missed boost from the mere presence of a neutron star.
+// Require a current, identified journal leg to the accepted destination.
+fn flight_issue(plan: &Accepted, evidence: AssessmentEvidence<'_>) -> Option<Reason> {
+    let game = evidence.game()?;
+    if !game.in_own_main_ship() || !evidence.verified_arrival() { return None; }
+    if game.awaiting_loadout { return Some(Reason::DriveChanged); }
+    let ship = evidence.mapping_ship()?;
+    if ship.module_in("FrameShiftDrive").is_some_and(|drive| drive.recorded_on == Some(false) || drive.recorded_health == Some(0.)) {
+        return Some(Reason::DriveChanged);
+    }
+    let tank = &game.fleet.measurements;
+    if tank.fuel_current && tank.fuel_observed_at >= game.location.last_arrival.max(tank.since)
+        && tank.fuel.zip(tank.fuel_capacity).is_some_and(|(fuel, cap)|
+            cap.is_finite() && cap > 0. && fuel >= 0. && fuel <= cap * 0.1)
+    { return Some(Reason::FuelReserve); }
+    let record = game.route_record.as_ref()?;
+    let remaining = game.route_remaining();
+    let next = remaining.first()?;
+    let end = remaining.last()?;
+    let origin = record.route.len().checked_sub(remaining.len() + 1).and_then(|i| record.route.get(i))?;
+    if game.route_clear_at.is_some() || !evidence.current(record.timestamp)
+        || !origin.star_system.eq_ignore_ascii_case(&game.location.system)
+        || origin.system_address != game.location.system_address || next.system_address == 0
+        || !end.star_system.eq_ignore_ascii_case(&plan.choice.target.system)
+        || plan.system_id().is_some_and(|id| id != end.system_address)
+        || game.route_missing_positions.contains(&(record.route.len() - remaining.len()))
+        || !ship.max_jump_range.is_finite() || ship.max_jump_range <= 0.
+    { return None; }
+    let leg = nexus_model::location::distance(game.location.star_pos?, next.star_pos);
+    if !leg.is_finite() || leg <= ship.max_jump_range { return None; }
+    Some(if game.jet_cone_observation.is_some() { Reason::BoostRecorded } else { Reason::BoostUnconfirmed })
+}
+
 impl Inputs {
     pub fn capture(plan: &Accepted, evidence: AssessmentEvidence<'_>) -> Option<Self> {
-        if matches!(plan.choice.activity, Activity::Trade | Activity::Mining) || !matches!(plan.state, Lifecycle::Running | Lifecycle::Blocked) {
+        if plan.choice.activity == Activity::Trade || !matches!(plan.state, Lifecycle::Running | Lifecycle::Blocked) {
             return None;
         }
         let task = plan
@@ -141,13 +185,25 @@ impl Inputs {
                         .eq_ignore_ascii_case("int_detailedsurfacescanner_tiny")
             })
         });
-        let reason = if plan.state == Lifecycle::Blocked {
+        let reason = if let Provenance::Trade { route } = &plan.choice.provenance {
+            let outstanding=route.tonnes.saturating_sub(plan.extraction.as_ref().map_or(0,|p|p.sold));
+            let changed_market=game.market.as_ref().filter(|m| m.market_id==route.delivery.id
+                && m.timestamp>route.oldest_quote_at && m.timestamp<=Timestamp::now())
+                .is_some_and(|m| !m.items.iter().any(|item|item.symbol()==route.symbol
+                    && item.demand.is_some_and(|d|d>=outstanding as i64)
+                    && u64::try_from(item.sell_price).ok().and_then(|v|v.checked_mul(route.tonnes))==Some(route.quoted_gross)));
+            let changed = game.fleet.current_ship_id!=Some(route.ship_id)
+                || changed_market || !route.current_quote(Timestamp::now())
+                || game.fleet.current().is_some_and(|s| !s.modules.iter().any(|m|
+                    m.on && m.health>0. && m.item.to_ascii_lowercase().starts_with("int_refinery_")));
+            (plan.state==Lifecycle::Blocked || changed).then_some(Reason::MiningChanged)
+        } else if plan.state == Lifecycle::Blocked {
             Some(Reason::JournalGap)
         } else if !here {
             // Hyperspace is ordinary travel. Wait until the next location record.
             (!loc.hyperspace).then_some(Reason::LocationUnverified)
         } else if !loc.system.eq_ignore_ascii_case(&plan.choice.target.system) {
-            match (&plan.choice.provenance, task) {
+            flight_issue(plan, evidence).or_else(|| match (&plan.choice.provenance, task) {
                 (Provenance::Search { origin, .. }, Task::Arrive)
                     if !loc.system.eq_ignore_ascii_case(origin) =>
                 {
@@ -155,7 +211,7 @@ impl Inputs {
                 }
                 (_, Task::Arrive) => None,
                 _ => Some(Reason::ReturnToTarget),
-            }
+            })
         } else if plan.system_id().is_some_and(|id| id != loc.system_address) {
             Some(Reason::IdentityConflict)
         } else {
@@ -220,17 +276,21 @@ impl Inputs {
                 .map(BodyInput::from)
                 .collect(),
             searches: evidence.searches.map_or(0, |searches| searches.revision()),
+            mining_observation: (reason==Reason::MiningChanged).then(||(
+                game.inventory.cargo.updated,game.fleet.current().map_or(Timestamp::ZERO,|s|s.loadout_ts),
+                game.market.as_ref().map_or(Timestamp::ZERO,|m|m.timestamp),Timestamp::now().0.max(0) as u64/60)),
         })
     }
 
     pub fn recommend(&self, choices: impl FnOnce() -> Vec<Choice>) -> Recovery {
         let limit_reached = self.plan == MAX_PLANS;
         let choices = if self.system.is_some()
-            && self.scanner == Some(true)
+            && (self.reason==Reason::MiningChanged || self.scanner == Some(true))
             && !limit_reached
             && !matches!(
                 self.reason,
-                Reason::SamplingInterrupted | Reason::CartographicDataLost
+                Reason::SamplingInterrupted | Reason::CartographicDataLost | Reason::FuelReserve
+                    | Reason::DriveChanged | Reason::BoostRecorded | Reason::BoostUnconfirmed
             ) {
             choices()
         } else {
@@ -301,6 +361,8 @@ impl Accepted {
     }
 
     pub(in crate::objectives) fn same_destination(&self, choice: &Choice) -> bool {
+        if let (Provenance::Trade {route:a},Provenance::Trade {route:b})=(&self.choice.provenance,&choice.provenance)
+            && a.mining && b.mining {return a==b;}
         self.choice
             .target
             .named(&choice.target.system, &choice.target.body)
@@ -321,6 +383,50 @@ mod tests {
     use crate::objectives::tests::event;
 
     const DSS: &str = r#"{"Ship":"sidewinder","ShipID":7,"Modules":[{"Slot":"Slot01_Size2","Item":"Int_DetailedSurfaceScanner_Tiny","On":true,"Health":1.0}]}"#;
+
+    #[test]
+    fn flight_recovery_uses_only_current_ship_and_matching_route_evidence() {
+        use nexus_journal::companion::{NavRouteFile, RouteHop};
+        let (mut model, mut memory) = mapping_fixture();
+        populate_mission_fixture(&mut memory, false);
+        let plan = &mut memory.missions[0];
+        plan.choice.target.system = "Destination".into();
+        plan.choice.target.system_id = Some(77);
+        let game = model.active_mut().unwrap();
+        game.location.star_pos = Some([0.; 3]);
+        game.fleet.current_mut().unwrap().max_jump_range = 12.;
+        let hops = vec![
+            RouteHop { star_system: "Sol".into(), system_address: game.location.system_address, star_pos: [0.;3], star_class: "N".into() },
+            RouteHop { star_system: "Destination".into(), system_address: 77, star_pos: [30.,0.,0.], star_class: "K".into() },
+        ];
+        game.nav_route = hops.clone();
+        game.route_record = Some(std::sync::Arc::new(NavRouteFile {
+            timestamp: Timestamp(5), event: "NavRoute".into(), route: hops,
+        }));
+        let reason = |model: &nexus_model::Model| flight_issue(plan, AssessmentEvidence::capture(model, true));
+        assert_eq!(reason(&model), Some(Reason::BoostUnconfirmed));
+        event(&mut model, 6, "JetConeBoost", r#"{"BoostValue":4.0}"#);
+        assert_eq!(reason(&model), Some(Reason::BoostRecorded));
+        let game = model.active_mut().unwrap();
+        game.route_clear_at = Some(Timestamp(7));
+        assert_eq!(reason(&model), None);
+        let game = model.active_mut().unwrap();
+        game.fleet.measurements.fuel = Some(1.);
+        game.fleet.measurements.fuel_current = true;
+        game.fleet.measurements.fuel_capacity = Some(16.);
+        game.fleet.measurements.fuel_observed_at = Timestamp(6);
+        assert_eq!(reason(&model), Some(Reason::FuelReserve));
+        assert!(flight_issue(plan, AssessmentEvidence::capture(&model, false)).is_none());
+        model.active_mut().unwrap().location.in_srv = true;
+        assert_eq!(reason(&model), None);
+        let game = model.active_mut().unwrap();
+        game.location.in_srv = false;
+        game.awaiting_loadout = true;
+        assert_eq!(reason(&model), Some(Reason::DriveChanged));
+        event(&mut model, 8, "StartJump", r#"{"JumpType":"Hyperspace","StarSystem":"Destination"}"#);
+        assert!(model.active().unwrap().jet_cone_observation.is_none());
+        assert_eq!(reason(&model), None);
+    }
 
     #[test]
     fn core0307_reranks_mapping_alternatives_once_evidence_changes() {

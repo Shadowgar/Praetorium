@@ -149,9 +149,41 @@ pub fn index(ui: &mut Ui, state: &mut SettingsUi, compact: bool) -> Option<super
 }
 
 impl SettingsUi {
+    pub(crate) fn restore_section(&mut self, ctx: &egui::Context, storage: &dyn eframe::Storage) {
+        if let Some(saved) = eframe::get_value::<String>(storage, "settings-section")
+            && let Some(&section) = SETTINGS_SECTIONS.iter().find(|&&name| name == saved)
+        {
+            self.select(ctx, section);
+        }
+    }
+
+    pub(crate) fn save_section(&self, storage: &mut dyn eframe::Storage) {
+        eframe::set_value(storage, "settings-section", &self.section.unwrap_or(APPEARANCE));
+    }
+
     fn select(&mut self, ctx: &egui::Context, section: &'static str) {
         self.section = Some(section);
         ctx.data_mut(|data| data.insert_temp(egui::Id::new("settings-section-jump"), section));
+    }
+
+    pub(crate) fn opening_appearance(&self, ctx: &egui::Context) -> bool {
+        ctx.data(|d| d.get_temp::<&'static str>(egui::Id::new("settings-section-jump")) == Some(APPEARANCE))
+    }
+
+    pub(crate) fn show_appearance(&mut self, ctx: &egui::Context) {
+        self.select(ctx, APPEARANCE);
+    }
+
+    pub(crate) fn show_journal(&mut self, ctx: &egui::Context) {
+        self.select(ctx, "Journal");
+    }
+
+    pub(crate) fn show_voice(&mut self, ctx: &egui::Context) {
+        self.select(ctx, "Voice & alerts");
+    }
+
+    pub(crate) fn show_about(&mut self, ctx: &egui::Context) {
+        self.select(ctx, "About & support");
     }
 
     pub(crate) fn show_provider_fixture(&mut self, ctx: &egui::Context) {
@@ -180,7 +212,13 @@ pub fn appearance(ui: &mut Ui, appearance: &mut crate::theme::Appearance) {
             footnote(ui, "System follows your operating system appearance.");
             ui.horizontal_wrapped(|ui| {
                 for (theme, label) in [(ThemePreference::System, "System"), (ThemePreference::Dark, "Dark"), (ThemePreference::Light, "Light")] {
-                    appearance_choice(ui, &mut appearance.theme, theme, label);
+                    let candidate = match theme {
+                        ThemePreference::System => ui.ctx().system_theme().unwrap_or(ui.ctx().theme()),
+                        ThemePreference::Light => egui::Theme::Light,
+                        ThemePreference::Dark => egui::Theme::Dark,
+                    };
+                    appearance_choice(ui, &mut appearance.theme, theme, label)
+                        .on_hover_ui(|ui| appearance_sample(ui, candidate, appearance.accent));
                 }
             });
             ui.add_space(16.0);
@@ -193,7 +231,8 @@ pub fn appearance(ui: &mut Ui, appearance: &mut crate::theme::Appearance) {
                     let mut name = egui::text::LayoutJob::default();
                     name.append("●  ", 0.0, egui::TextFormat::simple(egui::FontId::proportional(15.0), color));
                     name.append(label, 0.0, egui::TextFormat::simple(egui::FontId::proportional(15.0), pal::text()));
-                    appearance_choice(ui, &mut appearance.accent, accent, name);
+                    appearance_choice(ui, &mut appearance.accent, accent, name)
+                        .on_hover_ui(|ui| appearance_sample(ui, ui.ctx().theme(), accent));
                 }
             });
             ui.add_space(16.0);
@@ -224,14 +263,28 @@ pub fn appearance(ui: &mut Ui, appearance: &mut crate::theme::Appearance) {
     });
 }
 
-fn appearance_choice<T: PartialEq>(ui: &mut Ui, value: &mut T, choice: T, text: impl Into<egui::WidgetText>) {
+fn appearance_sample(ui: &mut Ui, theme: egui::Theme, accent: crate::theme::Accent) {
+    // A scoped painter previews both surfaces without changing the window preference.
+    let _palette = crate::theme::for_draw(theme, accent);
+    egui::Frame::new().fill(pal::card()).inner_margin(10).corner_radius(6).show(ui, |ui| {
+        ui.set_width(176.);
+        ui.label(RichText::new("Sample species analyses").color(pal::text()));
+        ui.label(RichText::new("2 of 3").color(pal::accent()).strong());
+        widgets::bar(ui, 2. / 3., pal::accent(), 7., None);
+        ui.label(RichText::new("Last species unknown").color(pal::warn()));
+    });
+}
+
+fn appearance_choice<T: PartialEq>(ui: &mut Ui, value: &mut T, choice: T, text: impl Into<egui::WidgetText>) -> egui::Response {
     let selected = *value == choice;
     let button = egui::Button::selectable(selected, text).min_size(egui::vec2(98.0, 40.0))
         .fill(if selected { pal::accent_bg() } else { pal::field() })
         .stroke(egui::Stroke::new(1.0, if selected { pal::accent() } else { pal::boundary() }));
-    if ui.add(button).clicked() {
+    let response = ui.add(button);
+    if response.clicked() {
         *value = choice;
     }
+    response
 }
 
 fn jump_to_section(ui: &mut Ui, title: &str) {
@@ -283,7 +336,7 @@ fn design_02a_r5_section_navigation_uses_keyboard_focus_and_retains_selection() 
 pub(crate) fn assistant_settings(ui: &mut Ui, st: &mut super::ask::AskUi, ai: &mut crate::settings::AiSettings,
     assistant: &crate::assistant::AssistantService, proactive: bool) -> bool {
     settings_section(ui, PROVIDERS);
-    footnote(ui, if crate::launch::isolated() { "Provider requests are disabled in this isolated run." }
+    footnote(ui, if crate::launch::local_only() { "External links and provider requests are disabled in local-only mode." }
         else if ai.is_ready() { "Model configured. Ask reports the result of each request." }
         else { "Local answers are available. Set up and authorize a model to enable hosted requests." });
     let changed = matches!(super::ask::provider_settings(ui, st, ai, assistant, true), super::ask::AskAction::SettingsChanged);
@@ -401,6 +454,20 @@ pub fn show(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
                         cx.changed = true;
                     }
                 });
+                let bio = &mut s.exobio;
+                cx.changed |= g.switch(&mut bio.highlight_value, "High-value species", "Highlight the first sample by base value, excluding first discovery bonuses.");
+                if bio.highlight_value {
+                    g.row("Minimum base value", "Millions of credits", |ui| {
+                        cx.changed |= ui.add(egui::DragValue::new(&mut bio.sample_millions).range(1..=20).suffix(" M Cr")).changed();
+                    });
+                }
+                cx.changed |= g.switch(&mut bio.highlight_rare, "Personally rare species", "Highlight the first sample when your journal has few prior analyses of that species.");
+                if bio.highlight_rare {
+                    g.row("Maximum previous records", "Zero highlights species new to your journal.", |ui| {
+                        cx.changed |= ui.add(egui::DragValue::new(&mut bio.max_previous).range(0..=100)).changed();
+                    });
+                }
+                cx.changed |= g.switch(&mut bio.mute_completion, "Mute analysis completion", "Hide completion notices and their speech. Your collection still updates.");
                 cx.changed |= g.switch(&mut s.auto_page, "Follow my flight", "Exploration while you fly a system, Exobiology near a planet with life, Navigation in the galaxy map or when a jump charges or the system is done. Only while you're on one of those pages.");
                 g.row("Planet view below", "Closer than this to a planet with biology left to analyse, Exobiology opens instead of Exploration, until you climb a tenth higher.", |ui| {
                     cx.changed |= slider(ui, &mut s.auto_page_altitude_km, 10.0..=500.0, 0, " km");
@@ -449,8 +516,8 @@ pub fn show(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
                 }
             });
             settings_section(ui, "Game");
-            if crate::launch::isolated() {
-                footnote(ui, "Game discovery, screenshot conversion and MCP are unavailable in an isolated run.");
+            if crate::launch::local_only() {
+                footnote(ui, "Game discovery, screenshot conversion and MCP are unavailable in local-only mode.");
             } else {
                 game_folder(ui, cx);
                 screenshots(ui, cx);
@@ -477,7 +544,7 @@ pub fn show(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
                     ui.add(egui::Label::new(RichText::new(d.clone()).color(pal::dim())).truncate()).on_hover_text(d);
                 });
                 #[cfg(target_os = "linux")]
-                if !crate::launch::isolated() { app_menu(g); }
+                if !crate::launch::local_only() { app_menu(g); }
             });
             footnote(ui, "Praetorium is free software under the GNU GPL, version 3 or later, and comes with no warranty. See LICENSE and NOTICE.md in the project repository. Elite Dangerous is a trademark of Frontier Developments plc. Praetorium is an unofficial community project.");
     });
@@ -660,6 +727,7 @@ fn overlay(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
     });
     settings_section(ui, "Visibility and rendering");
     group(ui, |g| {
+        changed |= g.switch(&mut o.keep_biology_open, "Keep biology details open", "Expand biological approaches and sampling on the surface. Cockpit panels, danger and alerts still take priority.");
         changed |= g.switch(&mut o.keep_minimal, "Keep it when idle", "A small empty island stays at the top instead of fading away when there's nothing to say.");
         changed |= g.switch(&mut o.always_visible, "Visible over every window", "Off, it shows only while Elite Dangerous or Praetorium is the window in front. Wayland and macOS don't say which window that is, so there it always shows.");
         let opaque = if cfg!(windows) {
@@ -727,6 +795,13 @@ fn program_name(engine: &str) -> &str {
 /// The journal folder setting with, on Linux and macOS, where Praetorium looks by itself. Also shown under a journal
 /// problem on every page, so the folder can be set before any commander is loaded.
 pub fn journal_setup(ui: &mut Ui, cx: &mut SettingsCtx<'_>) {
+    if crate::launch::tracing_cockpit() {
+        footnote(
+            ui,
+            "The journal source is fixed for this diagnostic session.",
+        );
+        return;
+    }
     if crate::launch::isolated() {
         if widgets::button(ui, "Reload fixture journals").clicked() {
             cx.restart_core = true;

@@ -2,6 +2,9 @@
 //! the data the Engineering page plans with (`nexus_data::engineering`). A plan is set against what the commander holds,
 //! with the material-trader swaps that cover what's short (`nexus_data::trader`), as the Blueprint planner works it out.
 
+mod readiness;
+pub(crate) use readiness::{proposal, progress, pad_fits, valid_batch};
+
 use super::{NexusTools, arg_f64, arg_str, fit, r1, strip_nulls};
 use nexus_data::commodities::name_key;
 use nexus_data::engineering::{self as eng, Blueprint, Effect, Engineer, EngineerKind, Experimental, Ingredient, Region, Step};
@@ -158,24 +161,14 @@ fn arg_grade(a: &Value, k: &str) -> Option<u8> {
     (n.is_finite() && n >= 1.0).then(|| n.round().min(5.0) as u8)
 }
 
-/// Everything the commander holds that engineering takes, by lower-case journal symbol: materials, the ship locker's
-/// goods and data, and cargo, as the Engineering page counts them.
-fn holdings(gs: &GameState) -> HashMap<String, i64> {
+/// Ship materials only. Cargo and locker counts cannot fund trades.
+pub(crate) fn holdings(gs: &GameState) -> HashMap<String, i64> {
     let mut inv: HashMap<String, i64> = HashMap::new();
     let m = &gs.inventory.materials;
     for cat in [MaterialCategory::Raw, MaterialCategory::Manufactured, MaterialCategory::Encoded] {
         for (k, v) in m.map(cat) {
             *inv.entry(k.to_ascii_lowercase()).or_default() += *v;
         }
-    }
-    let l = &gs.inventory.ship_locker;
-    for map in [&l.items, &l.components, &l.data, &l.consumables] {
-        for (k, v) in map {
-            *inv.entry(k.to_ascii_lowercase()).or_default() += v.count;
-        }
-    }
-    for c in &gs.inventory.cargo.items {
-        *inv.entry(c.symbol.to_ascii_lowercase()).or_default() += c.count;
     }
     inv
 }
@@ -221,7 +214,7 @@ fn unlocked(gs: &GameState, e: &Engineer) -> bool {
 fn engineer_row(gs: &GameState, e: &Engineer, up_to: u8, unlock: bool) -> Value {
     let status = gs.cmdr.engineers.get(&e.id).map(|s| s.progress.as_str());
     let mut v = json!({
-        "name": e.name, "up_to_grade": up_to, "status": status,
+        "name": e.name, "up_to_grade": up_to, "status": status, "rank": gs.cmdr.engineers.get(&e.id).and_then(|s| s.rank),
         "system": e.system, "distance_ly": gs.location.star_pos.map(|p| r1(e.distance_to(p))),
         "permit_needed": e.permit.then_some(true), "in_colonia": (e.region == Region::Colonia).then_some(true),
         "to_unlock": if unlock { to_unlock(e, status) } else { None },
@@ -292,7 +285,7 @@ impl NexusTools {
             }
         };
         match (blueprint, module, engineer) {
-            (Some(bp), _, _) => self.blueprint_plan(gs, bp, module.unwrap_or(bp.module.as_str()), engineer, a),
+            (Some(bp), _, _) => Self::blueprint_plan(self.budget,gs, bp, module.unwrap_or(bp.module.as_str()), engineer, a),
             (None, Some(t), _) => Ok(self.module_overview(gs, t, engineer)),
             (None, None, Some(e)) => Ok(engineer_detail(gs, e)),
             (None, None, None) => Err("Give module (its blueprints and engineers), module and blueprint (what each grade takes, against what the commander holds) or engineer.".to_string()),
@@ -330,6 +323,7 @@ impl NexusTools {
             let exps: Vec<Value> = experimentals.iter().map(|x| if level < 1 { json!({ "name": x.name, "effects": effects(&x.effects) }) } else { json!(x.name) }).collect();
             let shown = if level >= 3 { FEW_ENGINEERS.min(engineers.len()) } else { engineers.len() };
             let mut out = json!({
+                "reference": readiness::SOURCE,
                 "module": t, "blueprints": bps, "experimentals": exps,
                 "engineers": engineers[..shown].iter().map(|(e, g)| engineer_row(gs, e, *g, false)).collect::<Vec<_>>(),
             });
@@ -352,7 +346,7 @@ impl NexusTools {
 
     /// What rolling a blueprint from one grade to another takes, against what the commander holds; the trades that
     /// cover what's short; who offers the grade.
-    fn blueprint_plan(&self, gs: &GameState, bp: &'static Blueprint, t: &'static str, engineer: Option<&Engineer>, a: &Value) -> Result<Value, String> {
+    fn blueprint_plan(budget: usize, gs: &GameState, bp: &'static Blueprint, t: &'static str, engineer: Option<&Engineer>, a: &Value) -> Result<Value, String> {
         let (lo, hi) = (bp.min_grade(), bp.max_grade());
         let mut notes: Vec<String> = Vec::new();
         let asked_to = arg_grade(a, "grade");
@@ -379,10 +373,11 @@ impl NexusTools {
                 same.then(|| (e.level, e.quality, slot_display(&m.slot)))
             })
             .min_by(|a, b| (a.0, a.1).partial_cmp(&(b.0, b.1)).unwrap_or(std::cmp::Ordering::Equal));
+        let matched = progress.is_some();
         let from = match (arg_grade(a, "from_grade"), progress) {
             (Some(f), _) => f.clamp(lo, to),
             (None, Some((grade, quality, slot))) => {
-                let maxed = quality >= 0.999;
+                let maxed = quality >= 1.0;
                 let next = u8::try_from(if maxed { grade + 1 } else { grade }).unwrap_or(u8::MAX).max(lo);
                 if next > to {
                     notes.push(format!("The current ship's {slot} already has it at G{grade}{}: nothing left to roll up to G{to}.", if maxed { ", fully rolled" } else { "" }));
@@ -397,7 +392,9 @@ impl NexusTools {
         // What it takes, against what the commander holds.
         let mut need = if from <= to { blueprint_shopping_by_grade(bp, from, to, &rolls, modules) } else { Vec::new() };
         // Each module gets its own experimental effect.
-        for i in x.map(|x| x.cost.as_slice()).unwrap_or_default() {
+        let installed = arg_grade(a, "from_grade").is_none() && modules == 1 && fitted.len() == 1 && matched
+            && x.is_some_and(|effect| readiness::has_effect(fitted[0], effect));
+        for i in x.filter(|_| !installed).map(|x| x.cost.as_slice()).unwrap_or_default() {
             let count = i.count.saturating_mul(modules);
             match need.iter_mut().find(|(s, _)| *s == i.symbol) {
                 Some((_, n)) => *n = n.saturating_add(count),
@@ -420,7 +417,9 @@ impl NexusTools {
         if coins_short > 0 {
             gaps.push(format!("{coins_short} Merc Coins"));
         }
-        let verdict = if need.is_empty() && coins == 0 {
+        let verdict = if gs.fleet.measurements.pending_craft.is_some() || (!need.is_empty() && gs.inventory.materials.updated.is_zero()) {
+            "Readiness unknown. Refresh Materials and Loadout before acting on this simulation.".to_string()
+        } else if need.is_empty() && coins == 0 {
             "Nothing to roll.".to_string()
         } else if gaps.is_empty() && coins > 0 && balance.is_none() {
             format!("The commander has the materials; it also takes {coins} Merc Coins (their balance shows after the next login).")
@@ -452,6 +451,9 @@ impl NexusTools {
         let still_short: Vec<Value> = still_short.into_iter().map(|(r, items)| json!({ "why": why(r), "materials": items })).collect();
         let engineers = by_reach(gs, bp.engineers_for_grade(to).filter_map(|g| eng::engineer_by_name(&g.engineer).map(|e| (e, g.max_grade))));
         let fitted: Vec<Value> = fitted.into_iter().map(fitted_row).collect();
+        if !need.is_empty() {
+            notes.push("Scenario only. Remaining applications unknown. Confirm current loadout, material snapshot and rank before spending.".into());
+        }
         notes.push(match asked_rolls {
             Some(n) if capped => format!("A roll takes one set of its grade's materials; needed counts {n} rolls at each grade: more were asked, but since the game's 2024 update a grade takes at most {n}, as commanders report."),
             Some(n) => format!("A roll takes one set of its grade's materials; needed counts {n} roll{} at each grade, as asked.", if n == 1 { "" } else { "s" }),
@@ -491,9 +493,10 @@ impl NexusTools {
             strip_nulls(&mut v);
             v
         };
-        let (out, _) = fit(self.budget, CUT.len() + 1, |level| {
+        let (out, _) = fit(budget, CUT.len() + 1, |level| {
             let rolls_at: serde_json::Map<String, Value> = (from..=to).map(|g| (format!("G{g}"), json!(rolls[usize::from(g) - 1]))).collect();
             let mut out = json!({
+                "reference": readiness::SOURCE,
                 "module": t, "blueprint": bp.name, "from_grade": from, "to_grade": to, "rolls_at_each_grade": rolls_at,
                 "verdict": verdict, "materials_in_hand": format!("{in_hand} of {total}"),
             });
@@ -556,6 +559,7 @@ fn engineer_detail(gs: &GameState, e: &Engineer) -> Value {
     let progress = status.map(|s| s.progress.as_str()).filter(|p| !p.is_empty());
     let text = |s: &str| Some(s.trim().to_string()).filter(|s| !s.is_empty());
     let mut v = json!({
+        "reference": readiness::SOURCE,
         "name": e.name,
         "works_on": if e.kind == EngineerKind::OnFoot { "suits and hand weapons" } else { "ship modules" },
         "system": e.system, "workshop": text(&e.base), "body": text(&e.body),

@@ -45,6 +45,13 @@ impl GameProcess {
                         Some(false) => NOT_RUNNING,
                         None => UNKNOWN,
                     };
+                    if state.load(Ordering::Relaxed) != now {
+                        crate::cockpit_trace::record(|| format!("game_process={}", match now {
+                            RUNNING => "running",
+                            NOT_RUNNING => "absent",
+                            _ => "unknown",
+                        }));
+                    }
                     state.store(now, Ordering::Relaxed);
                     std::thread::sleep(EVERY);
                 }

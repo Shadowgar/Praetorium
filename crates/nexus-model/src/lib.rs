@@ -12,6 +12,7 @@ pub mod context;
 pub mod exobio;
 pub mod exploration;
 pub mod fleet;
+pub mod finance;
 pub mod history;
 pub mod inventory;
 pub mod location;

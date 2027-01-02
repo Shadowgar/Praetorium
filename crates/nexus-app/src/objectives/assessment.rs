@@ -12,6 +12,7 @@ pub(crate) struct AssessmentEvidence<'a> {
     session_start: Timestamp,
     pub(super) allow_frontier: bool,
     pub(super) searches: Option<&'a SearchEvidence>,
+    pub(super) preview_key: Option<&'a super::executive::DecisionContext>,
     model: &'a Model,
 }
 
@@ -22,6 +23,7 @@ impl<'a> AssessmentEvidence<'a> {
             live,
             session_start: model.journal_session_start(),
             searches: None,
+            preview_key: None,
             allow_frontier: true,
             model,
         }
@@ -45,7 +47,7 @@ impl<'a> AssessmentEvidence<'a> {
         Scope::capture(self.model, self)
     }
 
-    pub(super) fn verified_arrival(self) -> bool {
+    pub(crate) fn verified_arrival(self) -> bool {
         self.game.is_some_and(|game| {
             let loc = &game.location;
             game.journal_arrival_in_session && loc.system_address != 0 && !loc.hyperspace
@@ -56,7 +58,7 @@ impl<'a> AssessmentEvidence<'a> {
     pub(crate) fn mapping_ship(self) -> Option<&'a nexus_model::fleet::Ship> {
         let game = self.game?;
         game.fleet.current().filter(|ship| {
-            self.current(ship.loadout_ts)
+            !game.awaiting_loadout && self.current(ship.loadout_ts)
                 && ship.loadout_ts <= game.last_event
                 && ship.loadout_ts >= game.fleet.measurements.since
                 && !ship.modules.is_empty()
@@ -193,11 +195,24 @@ pub(crate) struct Assessment<'a> {
     pub(crate) revision: i64,
     pub(crate) progress: Option<AssessedProgress>,
     next: NextStep<'a>,
+    refit_step: Option<String>,
     pub(crate) balance: Option<BalanceEvidence>,
     pub(crate) guidance: Option<Guidance>,
 }
 
 impl Assessment<'_> {
+    pub(super) fn collection_fuel(&self, count: usize, origin: &str) -> Option<[u64; 2]> {
+        use super::mission::{Provenance, outcome};
+        let mut costs = self.memory.missions.iter().rev().filter_map(|plan| {
+            if plan.objective != self.objective.id || plan.choice.collection()?.species.len() != count
+                || !matches!(&plan.choice.provenance, Provenance::Search { origin: start, .. } if start.eq_ignore_ascii_case(origin))
+            { return None; }
+            Some(outcome::settled_collection(plan)?.0)
+        });
+        let first = costs.next()?;
+        Some(costs.fold([first, first], |[lo, hi], cost| [lo.min(cost), hi.max(cost)]))
+    }
+
     pub(super) fn observed_collection_minutes(&self, species_count: usize) -> Option<u64> {
         self.memory.observed_collection_minutes(species_count)
     }
@@ -314,6 +329,8 @@ pub(crate) fn assess<'a>(
         (Status::Paused, _) => NextStep::Paused,
         (Status::Completed, _) => NextStep::Completed,
         (_, _) if matches!(criterion, Criterion::OngoingIncome) => NextStep::ResearchIncome,
+        (_, _) if objective.draft.fitting.is_some()=>objective.draft.steps.iter().find(|s|!s.done)
+            .map_or(NextStep::TargetMet,|s|NextStep::Checklist(&s.text)),
         (_, None) if matches!(criterion, Criterion::Manual(_)) => NextStep::RecordProgress,
         (_, None) => NextStep::VerifyEvidence,
         (_, Some(progress))
@@ -346,6 +363,10 @@ pub(crate) fn assess<'a>(
         objective,
         revision,
         progress,
+        refit_step: if matches!(next,NextStep::Checklist(_)) {
+            objective.draft.fitting.as_ref().and_then(|o|o.itinerary(game))
+                .and_then(|s|s.lines().next().map(str::to_owned))
+        } else {None},
         next,
         balance,
         guidance,
@@ -354,6 +375,7 @@ pub(crate) fn assess<'a>(
 
 impl Assessment<'_> {
     pub(crate) fn progress_text(&self) -> String {
+        if self.objective.draft.fitting.is_some() {return self.checklist_summary().unwrap_or_default();}
         let criterion = &self.objective.draft.criterion;
         if matches!(criterion, Criterion::OngoingIncome) {
             return "Ongoing income goal. Accepted missions track their own proceeds.".into();
@@ -461,6 +483,7 @@ impl Assessment<'_> {
     }
 
     pub(crate) fn next_text(&self) -> String {
+        if let Some(step)=&self.refit_step {return step.clone()}
         if let Some(guidance) = &self.guidance {
             return guidance.text(&self.objective.draft);
         }
@@ -501,7 +524,8 @@ impl Assessment<'_> {
         let steps = &self.objective.draft.steps;
         (!steps.is_empty()).then(|| {
             let done = steps.iter().filter(|step| step.done).count();
-            format!("Checklist · {done} of {} marked done by you.", steps.len())
+            if self.objective.draft.fitting.is_some(){format!("Outfitting · {done} of {} checks verified by journal.",steps.len())}
+            else {format!("Checklist · {done} of {} marked done by you.", steps.len())}
         })
     }
 }

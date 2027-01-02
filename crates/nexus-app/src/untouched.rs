@@ -78,6 +78,8 @@ impl Footfall {
 
 #[derive(Debug, Clone)]
 pub struct Candidate {
+    pub body_id: Option<u32>,
+    pub address: Option<u64>,
     pub system: String,
     pub system_pos: Option<[f64; 3]>,
     pub body: String,
@@ -345,6 +347,8 @@ fn candidate(b: BodyRecord, evidence: Evidence, chance: f32, species: &Species) 
         _ => None,
     };
     Candidate {
+        body_id: b.body_id,
+        address: b.system_id64,
         bio_signals: b.signal("Biological"),
         system_pos,
         system: b.system_name,

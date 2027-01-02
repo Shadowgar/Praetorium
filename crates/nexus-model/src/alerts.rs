@@ -45,8 +45,15 @@ impl AlertKind {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub enum OrganicNotice {
+    FirstSample { base: Option<i64>, previous_records: usize },
+    Complete,
+}
+
 #[derive(Debug, Clone)]
 pub struct Alert {
+    pub organic: Option<OrganicNotice>,
     pub ts: Timestamp,
     pub kind: AlertKind,
     pub priority: Priority,
@@ -58,7 +65,7 @@ pub struct Alert {
 
 impl Alert {
     pub fn new(ts: Timestamp, kind: AlertKind, priority: Priority, title: impl Into<String>) -> Self {
-        Alert { ts, kind, priority, title: title.into(), detail: String::new(), speech: None }
+        Alert { organic: None, ts, kind, priority, title: title.into(), detail: String::new(), speech: None }
     }
 
     pub fn detail(mut self, detail: impl Into<String>) -> Self {

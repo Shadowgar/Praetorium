@@ -321,9 +321,10 @@ pub fn route_stops(found: &Found, stops: usize, material: Option<&str>) -> Vec<R
     let Some((a, b)) = found.ends else { return Vec::new() };
     let n = stops.max(1);
     let length = distance(a, b);
+    if !length.is_finite() || length <= 0.0 { return Vec::new(); }
     let mut systems: BTreeMap<&str, RouteStop> = BTreeMap::new();
     for c in &found.list {
-        let Some(p) = c.system_pos else { continue };
+        let Some(p) = c.system_pos.filter(|p| p.iter().all(|v| v.is_finite())) else { continue };
         let s = systems.entry(c.system.as_str()).or_insert_with(|| RouteStop {
             system: c.system.clone(),
             pos: p,
@@ -351,10 +352,7 @@ fn bodies_note<'a>(bodies: impl Iterator<Item = &'a Candidate>) -> String {
 
 /// The route for Navigation: the stops in order, then the destination.
 pub fn route_plan(stops: &[RouteStop], from: Option<[f64; 3]>, to: &str, to_pos: Option<[f64; 3]>, range_ly: f64) -> PlannedRoute {
-    let jumps = |a: Option<[f64; 3]>, b: Option<[f64; 3]>| match (a, b) {
-        (Some(a), Some(b)) => (distance(a, b) / range_ly.max(1.0)).ceil().max(1.0) as u32,
-        _ => 1,
-    };
+    let jumps = |a, b| crate::tours::leg_jumps(a, b, range_ly);
     let waypoint = |system: &str, pos: Option<[f64; 3]>, jumps: u32, note: String| Waypoint {
         system: system.to_string(),
         pos,
@@ -433,7 +431,13 @@ pub struct LocalBody {
 
 /// The landable planets of the commander's system that their scans described, most mining locations first.
 pub fn this_system(gs: &GameState) -> Vec<LocalBody> {
-    let Some(sys) = gs.exploration.systems.get(&gs.location.system_address) else { return Vec::new() };
+    let loc = &gs.location;
+    let Some(sys) = gs.exploration.systems.get(&loc.system_address) else { return Vec::new() };
+    if loc.system_address == 0 || sys.address != loc.system_address
+        || !crate::station::departure(gs).is_some_and(|name| sys.name.eq_ignore_ascii_case(name))
+    {
+        return Vec::new();
+    }
     let mut out: Vec<LocalBody> = sys
         .bodies
         .values()
@@ -757,9 +761,17 @@ mod tests {
             let b = sys.body_mut(id, name);
             (b.planet_class, b.landable, b.mining_locations, b.distance_ls) = (Some(class.into()), landable, locations, ls);
         }
+        gs.location.system = "Alpha".into();
+        assert!(this_system(&gs).is_empty());
+        gs.journal_arrival_in_session = true;
         let list = this_system(&gs);
         assert_eq!(list.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), ["2", "1", "4"], "most locations first, the gas giant left out");
         assert_eq!(list[0].ground.map(|g| g.class), Some(Class::Icy));
+        gs.location.hyperspace = true;
+        assert!(this_system(&gs).is_empty());
+        gs.location.hyperspace = false;
+        gs.location.system = "Different".into();
+        assert!(this_system(&gs).is_empty());
     }
 
     /// Live: `cargo test -p nexus-app surface_finder -- --ignored --nocapture` (needs the internet).

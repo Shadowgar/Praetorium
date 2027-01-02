@@ -1,14 +1,74 @@
 # Praetorium — An Intelligent Shipboard Command Platform for Elite Dangerous
 
-## Current development priority (2026-12-05)
+## RECOVERY-01 · Alpha.38 development
 
-Alpha.14 is the application baseline. AUDIT-181 is complete, the DESIGN-01R dashboard is approved, and the [permanent design package](docs/design/unified-command-workspace/README.md) is at the DESIGN-01S draft review checkpoint. See [ROADMAP.md](ROADMAP.md), [BACKLOG.md](BACKLOG.md) and [AGENTS.md](AGENTS.md) for the governing sequence and retained acceptance obligations. Frontier OAuth/CAPI integration and scoped evidence are recorded in the [Frontier capability audit](docs/FRONTIER.md#authenticated-capability-audit).
+Alpha.38 consolidates Frontier diagnostics, overlay recovery, native Dashboard improvements, station and fuel evidence, and linked Holdings, Session and Results accounting. Persistent proposals and journal-backed trading remain available. See the [user guide](docs/USER_GUIDE.md) for journal coverage and payment limitations. Integrated M1 and RECOVERY-01 remain open on HOLD.
+
+## Historical RECOVERY-01 · Alpha.31 development
+
+Continue [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) from 0fc2d34f32708c9ab30e97babbbc0d31b212ebe4. Integrated M1 operation and native dual parity remain on HOLD. Retain all 202 obligations, specialist gates, approved designs and STR-14. No acceptance, release, merge or advancement.
+
+## Historical RECOVERY-01 · Alpha.30 development
+
+Continue [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) from 845f67fb419b9c4b61092011b7ba232aadb11319. Integrated M1 operation and dual parity remain the first open gate. Retain all 202 requirements, specialist gates, approved native references and STR-14. HOLD pending independent review and owner acceptance. No release, merge or advancement.
+
+Selecting a mission opens its preview in Objectives. Review the destination and steps, then accept or close it. Opening the shopping list returns to the top of Fleet. Choose a workshop to preview travel after acquiring the equipment. The Exact plotter uses the projected build before new engineering. The final range is a comparison only. Confirm the departure system, tank, scoop, cargo and workshop access. Select “Assume cargo unloaded” only for an empty-hold scenario. Return to active ship restores the previous plot options. Workshop previews cannot replace a live route.
+
+## Historical RECOVERY-01 · Alpha.29 development
+
+Continue [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) from 18ad16bbdb7d75a42b124cbb8c8fe69ccb550d79. HOLD remains in force for RECOVERY-01 and integrated M1. Keep all 202 requirements, original specialist gates, approved native references, parity inventories and STR-14. No merge, release or advancement.
+
+Ask “Compare income within 45 minutes without combat” for a local preview. With an income objective active, try “Replan my income objective within 30 minutes ship 41 destination Trakath budget 5 million Cr”. Substitute your ship ID, system and spending ceiling. A preview can narrow existing conditions. Conflicting choices need a separate review. Add “and propose an objective” for a draft. Review the saved objective and any mission separately in Objectives. Check live prices, fuel and rebuy before accepting. Recorded cash flow does not establish future profit.
+
+In Fleet, review the proposed build before committing. Inspect “Progress, materials and access” for outstanding work and “Workshop route options” for navigation. Check stock, access and actual rolls in game. A route preview proves no purchase or installation. Use “Codex Price conflict” to inspect disputed prices or “Codex FSD Injection” for synthesis ingredients.
+
+## Historical RECOVERY-01 · Alpha.28 development
+
+Continue [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) from [Alpha.27](https://github.com/Shadowgar/Praetorium/commit/db0bf7c31a3e01cac7b88a08b826417dcbbf6ad4). All 202 original requirements, approved native designs, acceptance gates and STR-14 remain in force. Recovery and integrated M1 remain open. No advancement, merge or public release.
+
+Ask “Compare income without combat within 90 minutes” to inspect local evidence. “Replan my income objective within 30 minutes” previews a tighter limit. Review a fitting offer in Fleet before committing. Find stations requires a separate search. “Codex Felicity Farseer” looks up the workshop. Check access and stock in game.
+
+## Historical RECOVERY-01 · Alpha.27 development
+
+Continue [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) from [Alpha.26](https://github.com/Shadowgar/Praetorium/commit/44ed6908eed4fdba059f4f5650436255780209e3). All 202 original requirements, design and functional inventories, qualification gates and STR-14 remain in force. Recovery and M1 are open. No merge, public release or advancement.
+
+Ask “Compare mining and trading by net credits per hour within 2 hours” to inspect recorded single-activity cash flow. Add “and propose a mission” to review an income objective before choosing a current mission separately. Check installed equipment in Fleet. Search local references with “Codex Python”. Accounts & Sync can inspect readable inactive partitions for the verified commander. Local closure discards the selected held payload permanently after confirmation and leaves delivery unknown.
+
+## Historical RECOVERY-01 · Alpha.26 development
+
+This continues [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) from [f88358e](https://github.com/Shadowgar/Praetorium/commit/f88358e78cc260f9366b2329355724b62c0d9e29). Keep all 202 original requirements, approved native references and STR-14. Recovery and M1 remain open. No release, merge or advancement.
+
+Use Accounts & Sync → Quarantined reports for the current commander and attached accounts. Check the event and batch reference against provider evidence. Keep an uncertain submission on disk or explicitly confirm local closure. Closing deletes the queued payload, keeps a local receipt and does not retry or assert acceptance. Offline runs do not attach reporting queues.
+
+Ask supports shield minimums in MJ and a maximum boost speed priority. Check projected figures and sourcing in Fleet. Review equipment and reserve before accepting an objective. An older order without hatch evidence needs a fresh comparison. The local Codex indexes the bundled guides and personal journal observations. A publication or indexing date alone cannot establish current stock, unlocks or compatibility.
+
+## Historical RECOVERY-01 · Alpha.25 development
+
+Use `--offline` with the usual profile to follow local journals, inspect bindings, preview HUD colours and ask supported questions without network services. Accounts keeps sharing permissions separate from service preferences. Unknown deliveries stay on disk for reconciliation. Inara requires provider approval.
+
+Ask can compare selected fits with a journal loadout and prepare equipment requirements for review in Objectives. Approval is explicit. Check quoted costs, vehicle stock, unlocks and actual purchases in game. See the [development checkpoint](docs/CURRENT.md) for limits.
+
+## Historical RECOVERY-01 · Alpha.24 development
+
+Alpha.24 adds local Codex lookup, fitting comparisons, expedition estimates and persistent sharing choices. In Accounts, authorize each eligible service for the active commander and journal source. A preference alone never starts sharing. Use --offline for startup with the usual profile and background services off. See the [development checkpoint](docs/CURRENT.md). This is development work on draft PR #69. Milestone and release decisions remain open.
+
+## Historical audit checkpoint · 26 December 2026
+
+The reviewed application is 0.1.0-alpha.23 at [f4d3d32](https://github.com/Shadowgar/Praetorium/commit/f4d3d326313b97fd6c61753825fbe7be7ef9db27). The subsequent [7e09e13](https://github.com/Shadowgar/Praetorium/commit/7e09e1332f15e49bf87f2778a5d08fe2be43ecc8) checkpoint changes documentation only. [PR #69](https://github.com/Shadowgar/Praetorium/pull/69) remains a draft. Integrated baseline acceptance, visual and functional parity, reporting authorization and pending delivery across restart, broader integrations, planning and gameplay qualification remain open. No Alpha.24 delivery or milestone closure is claimed.
+
+Development is held for independent technical review and owner decision. Earlier phase labels and next-step instructions below are historical. The full scope includes 181 specialist requirements, six external integration requirements, six Codex requirements and nine shipbuilding requirements. No new implementation, merge or release is authorized here.
+
+See [permanent governance](AGENTS.md).
+
+## Application recovery · 21 December 2026
+
+The alpha.16 Dashboard is under active development in [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69). Phase 12 has scoped approval. Integrated visual and functional verification remains open. See the [Ask, shared shell and mission corrections](docs/design/unified-command-workspace/dashboard-r12/RECOVERY.md). The prior [verification register](docs/design/unified-command-workspace/dashboard-r12/dual/ordinary/README.md) separates automated results from pending gameplay and accessibility checks. There is no new public release. The [roadmap](ROADMAP.md), [backlog](BACKLOG.md) and all 181 original requirements remain in effect.
 
 **All systems. One command.**
 
 *Omnia sub uno imperio.*
 
-**Independent development version: `0.1.0-alpha.16` — not a public release.** Based on the Elite Nexus 0.8.2 source lineage. The workspace manifest is the authoritative version source.
+**Independent development version: `0.1.0-alpha.38` — not a public release.** Based on the Elite Nexus 0.8.2 source lineage. The workspace manifest is the authoritative version source.
 
 Praetorium is an independent, open-source project that aims to bring together the capabilities of the Elite Dangerous third-party ecosystem into a comprehensive, intelligent and interconnected command platform.
 
@@ -41,7 +101,7 @@ Phase 01E passed the locked Windows application build, strict workspace Clippy a
 
 The independent version and changelog correction were integrated at the owner's direction after the final hosted application run was cancelled. Earlier verification applies to the preceding source, not the entire consolidated revision. Full acceptance of the consolidated version and native packaging remains open.
 
-Production uploads and updates, hosted AI and other unapproved service operations are disabled. Isolated runs also block protected game-file operations. Native device-loss recovery, independent review, cross-platform runtime, live-service acceptance, signing, packaging and distribution remain open. There is no public production release.
+EDDN, EDSM and EDAstro reporting require commander-specific grants. See [Accounts and recovery](docs/USER_GUIDE.md) for the separate EDSM history command. Inara application approval and public updates remain pending. Isolated runs also block protected game-file operations. Native device-loss recovery, independent review, cross-platform runtime, live-service acceptance, signing, packaging and distribution remain open. There is no public production release.
 
 ## Acknowledgments and licensing
 

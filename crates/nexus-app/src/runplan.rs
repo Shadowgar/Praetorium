@@ -2,7 +2,7 @@
 //! that buys something it finds where to buy it (a pinned seller of the same good, cargo already in
 //! the hold, or the database's best seller near that buyer); for every pinned seller without a
 //! pinned buyer it finds the best buyer. It then fits the purchases into the free hold space and the
-//! credits, most profit per tonne first, and orders the stops so each good is bought before it's
+//! credits, comparing mixed loads, and orders the stops so each good is bought before it's
 //! sold and the trip is as short as it can be (exactly for up to eight stops). Runs in a background
 //! job: it queries the galaxy database.
 
@@ -88,20 +88,47 @@ pub struct RunPlan {
     pub stops: Vec<Stop>,
     pub cost: i64,
     pub revenue: i64,
-    pub distance_ly: f64,
+    pub distance_ly: Option<f64>,
     /// What was left out or couldn't be found, in plain words.
     pub notes: Vec<String>,
 }
 
+fn fresh(at: i64, now: i64, hours: f64) -> bool {
+    at > 0 && at <= now && ((now-at) as f64) < hours * 3600.
+}
+
+fn pad_ok(actual: Option<char>, required: Option<char>) -> bool {
+    match required {
+        Some('L') => actual == Some('L'),
+        Some('M') => matches!(actual, Some('M' | 'L')),
+        Some('S') => matches!(actual, Some('S' | 'M' | 'L')),
+        _ => true,
+    }
+}
+
 impl RunPlan {
-    pub fn profit(&self) -> i64 {
-        self.revenue - self.cost
+    pub fn expired(&self, now: i64, hours: f64) -> bool {
+        self.legs.iter().any(|l| l.from.iter().chain(std::iter::once(&l.to))
+            .any(|(place, _)| !fresh(place.updated_unix, now, hours)))
+    }
+
+    pub fn held_proceeds(&self) -> i64 {
+        self.legs.iter().filter(|l| l.from.is_none()).map(|l| l.tonnes * l.to.1).sum()
+    }
+
+    pub fn purchase_margin(&self) -> i64 {
+        self.revenue - self.held_proceeds() - self.cost
+    }
+
+    pub fn distance_label(&self) -> String {
+        self.distance_ly.map_or_else(|| "Distance unknown".into(), |ly| format!("{ly:.0} ly"))
     }
 }
 
 fn dist(a: Option<[f64; 3]>, b: Option<[f64; 3]>) -> Option<f64> {
     let (a, b) = (a?, b?);
-    Some(((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt())
+    let d = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
+    d.is_finite().then_some(d)
 }
 
 fn place_of(m: &StationMarket) -> Place {
@@ -132,12 +159,68 @@ struct Candidate {
     found_to: bool,
 }
 
+/// Integer load selection for the candidate legs chosen by the user's search policy.
+/// Seed with the per-tonne plan. With enough capital that plan already maximizes spread.
+/// Otherwise search larger spreads first with a finite work budget on the background thread.
+fn mixed_load(rows: &[Candidate], space: i64, cash: i64) -> (Vec<i64>, bool) {
+    let mut remaining = space;
+    let mut budget = cash;
+    let mut best = vec![0; rows.len()];
+    let mut profit = 0i128;
+    let mut constrained = false;
+    for (i, row) in rows.iter().enumerate() {
+        let want = remaining.min(row.max_t);
+        let take = want.min(budget / row.from.1);
+        constrained |= take < want;
+        best[i] = take;
+        profit += i128::from(take) * i128::from(row.to.1 - row.from.1);
+        budget -= take * row.from.1;
+        remaining -= take;
+    }
+    if !constrained { return (best, true); }
+    if rows.len() > 64 { return (best, false); }
+    struct Search<'a> {
+        rows: &'a [Candidate],
+        current: Vec<i64>,
+        best: Vec<i64>,
+        profit: i128,
+        work: u32,
+    }
+    impl Search<'_> {
+        fn visit(&mut self, i: usize, free: i64, cash: i64, gain: i128) {
+            if self.work == 0 { return; }
+            self.work -= 1;
+            if gain > self.profit {
+                self.profit = gain;
+                self.best[..i].copy_from_slice(&self.current[..i]);
+                self.best[i..].fill(0);
+            }
+            let Some(row) = self.rows.get(i) else { return };
+            let spread = i128::from(row.to.1 - row.from.1);
+            if gain + spread * i128::from(free) <= self.profit { return; }
+            let max = free.min(row.max_t).min(cash / row.from.1);
+            let min = if i+1 == self.rows.len() { max } else { 0 };
+            for t in (min..=max).rev() {
+                if self.work == 0 { break; }
+                self.current[i] = t;
+                self.visit(i+1, free-t, cash-t*row.from.1, gain+i128::from(t)*spread);
+            }
+        }
+    }
+    let mut search = Search { rows, current: vec![0; rows.len()], best, profit, work: 100_000 };
+    search.visit(0, space, cash, 0);
+    (search.best, search.work > 0)
+}
+
 pub fn plan(db: &GalaxyDb, input: &PlanInput) -> Result<RunPlan, String> {
     let mut notes = Vec::new();
+    let now = nexus_journal::Timestamp::now().0;
     // 1. Today's prices of the pinned orders.
     let mut markets: FxHashMap<u64, Option<StationMarket>> = FxHashMap::default();
     let mut live: Vec<Live> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for o in &input.orders {
+        if !seen.insert((o.market_id, &o.symbol, o.sell_here)) { continue; }
         if let std::collections::hash_map::Entry::Vacant(e) = markets.entry(o.market_id) {
             e.insert(db.station_market(o.market_id).map_err(|e| e.to_string())?);
         }
@@ -156,10 +239,27 @@ pub fn plan(db: &GalaxyDb, input: &PlanInput) -> Result<RunPlan, String> {
             notes.push(format!("{} {what} {} (as of its latest market).", m.station.name, o.name));
             continue;
         }
-        live.push(Live { order: o.clone(), place: place_of(m), price, qty });
+        let mut place = place_of(m);
+        place.updated_unix = row.map_or(0, |r| r.updated_unix);
+        if !fresh(place.updated_unix, now, input.max_age_h) {
+            notes.push(format!("{} · {} quote is outside the selected age limit or has no valid timestamp.", place.station, o.name));
+            continue;
+        }
+        if !pad_ok(place.max_pad, input.min_pad) {
+            notes.push(format!("{} · suitable landing pad unconfirmed.", place.station));
+            continue;
+        }
+        if place.is_carrier && nexus_galaxy::CarrierAccess::classify(place.carrier_access.as_deref()) != nexus_galaxy::CarrierAccess::Open {
+            notes.push(format!("{} · restricted or unknown carrier access. Verify your docking permission.", place.station));
+        }
+        live.push(Live { order: o.clone(), place, price, qty });
     }
 
     let mut hold_left: FxHashMap<String, i64> = if input.use_hold { input.hold.iter().map(|(s, _, t)| (s.clone(), *t)).collect() } else { FxHashMap::default() };
+    // Prefer the highest bid for shared inventory and the cheapest pinned source.
+    live.sort_by_key(|l| if l.order.sell_here { -l.price } else { l.price });
+    let mut shared_stock = FxHashMap::<(u64, String), i64>::default();
+    let mut shared_demand = FxHashMap::<(u64, String), i64>::default();
     let mut stock_left: Vec<i64> = live.iter().map(|l| if l.order.sell_here { 0 } else { l.qty }).collect();
     let mut legs: Vec<Leg> = Vec::new();
     let mut cands: Vec<Candidate> = Vec::new();
@@ -195,6 +295,10 @@ pub fn plan(db: &GalaxyDb, input: &PlanInput) -> Result<RunPlan, String> {
         let mut pinned_source = false;
         for (si, s) in live.iter().enumerate().filter(|(_, l)| !l.order.sell_here && l.order.symbol == t.order.symbol) {
             pinned_source = true;
+            if s.price >= t.price {
+                notes.push(format!("{} to {} · {} has no positive spread.", s.place.station, t.place.station, t.order.name));
+                continue;
+            }
             let take = need.min(stock_left[si]);
             if take > 0 && s.place.market_id != t.place.market_id {
                 stock_left[si] -= take;
@@ -209,7 +313,10 @@ pub fn plan(db: &GalaxyDb, input: &PlanInput) -> Result<RunPlan, String> {
         let hits = db.search_commodity(&query(&t.order.symbol, TradeMode::BuyFromStation, around)).map_err(|e| e.to_string())?;
         // Sellers that leave a profit, best first; one with enough stock for a hold if there is
         // one, otherwise up to three that together come closest.
-        let mut usable: Vec<&CommodityHit> = hits.iter().filter(|h| h.price < t.price && h.market_id != t.place.market_id).collect();
+        let mut usable: Vec<&CommodityHit> = hits.iter().filter(|h| h.price > 0 && h.price < t.price && h.market_id != t.place.market_id
+            && fresh(h.updated_unix, now, input.max_age_h) && pad_ok(h.max_pad, input.min_pad)).collect();
+        let stock = |h: &CommodityHit| shared_stock.get(&(h.market_id, t.order.symbol.clone())).copied().unwrap_or(h.quantity);
+        usable.retain(|h| stock(h) > 0);
         if input.cheapest {
             usable.sort_by(|a, b| a.price.cmp(&b.price).then(detour(a.pos, t.place.pos).total_cmp(&detour(b.pos, t.place.pos))));
         } else {
@@ -226,12 +333,14 @@ pub fn plan(db: &GalaxyDb, input: &PlanInput) -> Result<RunPlan, String> {
             continue;
         }
         let want = need.min(input.cargo_capacity.max(1));
-        let picks: Vec<&CommodityHit> = match usable.iter().find(|h| h.quantity >= want) {
+        let picks: Vec<&CommodityHit> = match usable.iter().find(|h| stock(h) >= want) {
             Some(h) => vec![*h],
             None => usable.into_iter().take(3).collect(),
         };
         for h in picks {
-            let take = need.min(h.quantity);
+            let available = shared_stock.entry((h.market_id, t.order.symbol.clone())).or_insert(h.quantity);
+            let take = need.min(*available);
+            *available -= take;
             if take <= 0 {
                 break;
             }
@@ -249,31 +358,42 @@ pub fn plan(db: &GalaxyDb, input: &PlanInput) -> Result<RunPlan, String> {
         let hits = db.search_commodity(&query(&s.order.symbol, TradeMode::SellToStation, around)).map_err(|e| e.to_string())?;
         let best = hits
             .iter()
-            .filter(|h| h.price > s.price && h.market_id != s.place.market_id)
+            .filter(|h| h.price > s.price && h.market_id != s.place.market_id
+                && fresh(h.updated_unix, now, input.max_age_h) && pad_ok(h.max_pad, input.min_pad)
+                && shared_demand.get(&(h.market_id, s.order.symbol.clone())).copied().unwrap_or(h.quantity) > 0)
             .max_by(|a, b| a.price.cmp(&b.price).then(dist(s.place.pos, b.pos).unwrap_or(f64::INFINITY).total_cmp(&dist(s.place.pos, a.pos).unwrap_or(f64::INFINITY))));
         match best {
-            Some(h) => cands.push(Candidate {
-                symbol: s.order.symbol.clone(),
-                name: s.order.name.clone(),
-                from: (s.place.clone(), s.price),
-                to: (place_of_hit(h), h.price),
-                max_t: stock_left[si].min(h.quantity),
-                found_from: false,
-                found_to: true,
-            }),
+            Some(h) => {
+                let left = shared_demand.entry((h.market_id, s.order.symbol.clone())).or_insert(h.quantity);
+                let take = stock_left[si].min(*left);
+                *left -= take;
+                cands.push(Candidate {
+                    symbol: s.order.symbol.clone(),
+                    name: s.order.name.clone(),
+                    from: (s.place.clone(), s.price),
+                    to: (place_of_hit(h), h.price),
+                    max_t: take,
+                    found_from: false,
+                    found_to: true,
+                });
+            }
             None => notes.push(format!("Nobody within {:.0} ly of {} pays more than {} for {}.", input.radius, s.place.station, crate::widgets::credits(s.price), s.order.name)),
         }
     }
 
-    // 4. Share out the free hold space and the credits, most profit per tonne first.
+    // 4. Allocate the initial free hold and budget without spending unconfirmed proceeds.
     let mut free = (input.cargo_capacity - input.cargo_used).max(0);
     let mut credits = input.credits.max(0);
     cands.sort_by_key(|c| std::cmp::Reverse(c.to.1 - c.from.1));
-    for c in cands {
+    let (allocation, complete) = mixed_load(&cands, free, credits);
+    if !complete {
+        notes.push("Mixed cargo search reached its limit. Showing the best feasible load found.".into());
+    }
+    for (c, t) in cands.into_iter().zip(allocation) {
         let affordable = credits / c.from.1.max(1);
-        let t = c.max_t.min(free).min(affordable);
         if t < c.max_t {
-            let why = if affordable < c.max_t.min(free) { "credits" } else { "hold space" };
+            let why = if t < c.max_t.min(free).min(affordable) { "mixed load" }
+                else if affordable < c.max_t.min(free) { "credits" } else { "hold space" };
             notes.push(format!("{}: {} of {} t fit ({why}).", c.name, nexus_data::names::group_digits(t), nexus_data::names::group_digits(c.max_t)));
         }
         if t <= 0 {
@@ -287,7 +407,7 @@ pub fn plan(db: &GalaxyDb, input: &PlanInput) -> Result<RunPlan, String> {
     // 5. Stops, in an order that buys before it sells.
     let (stops, distance_ly, cyclic) = order_stops(input.origin, &legs);
     if cyclic {
-        notes.push("Some goods are bought where others are sold and the other way round: one of those stations needs a second visit.".into());
+        notes.push("Some goods are bought where others are sold and the other way round: return visits are included for sales after collection.".into());
     }
     let cost = legs.iter().filter_map(|l| l.from.as_ref().map(|f| f.1 * l.tonnes)).sum();
     let revenue = legs.iter().map(|l| l.to.1 * l.tonnes).sum();
@@ -297,10 +417,13 @@ pub fn plan(db: &GalaxyDb, input: &PlanInput) -> Result<RunPlan, String> {
 /// Orders the stations of a run: each good bought before it's sold, shortest straight-line trip
 /// from `origin` (every order is tried for up to eight stations, the nearest next one beyond).
 /// Returns the stops, the trip length, and whether the goods' order could not be met everywhere.
-pub fn order_stops(origin: [f64; 3], legs: &[Leg]) -> (Vec<Stop>, f64, bool) {
+pub fn order_stops(origin: [f64; 3], legs: &[Leg]) -> (Vec<Stop>, Option<f64>, bool) {
     let mut places: Vec<Place> = Vec::new();
     let idx = |p: &Place, places: &mut Vec<Place>| match places.iter().position(|q| q.market_id == p.market_id) {
-        Some(i) => i,
+        Some(i) => {
+            places[i].updated_unix = places[i].updated_unix.min(p.updated_unix);
+            i
+        }
         None => {
             places.push(p.clone());
             places.len() - 1
@@ -308,13 +431,13 @@ pub fn order_stops(origin: [f64; 3], legs: &[Leg]) -> (Vec<Stop>, f64, bool) {
     };
     // before[j]: stops that must come before stop j.
     let mut before: Vec<Vec<usize>> = Vec::new();
-    let mut acts: Vec<(Vec<Act>, Vec<Act>)> = Vec::new();
+    let mut acts: Vec<(Vec<Act>, Vec<(Option<usize>, Act)>)> = Vec::new();
     for l in legs {
         let to = idx(&l.to.0, &mut places);
         let from = l.from.as_ref().map(|f| idx(&f.0, &mut places));
         before.resize(places.len(), Vec::new());
         acts.resize(places.len(), (Vec::new(), Vec::new()));
-        acts[to].1.push((l.name.clone(), l.tonnes, l.to.1));
+        acts[to].1.push((from, (l.name.clone(), l.tonnes, l.to.1)));
         if let Some(f) = from {
             acts[f].0.push((l.name.clone(), l.tonnes, l.from.as_ref().map_or(0, |x| x.1)));
             if f != to && !before[to].contains(&f) {
@@ -323,10 +446,10 @@ pub fn order_stops(origin: [f64; 3], legs: &[Leg]) -> (Vec<Stop>, f64, bool) {
         }
     }
     let n = places.len();
-    let leg = |a: Option<[f64; 3]>, b: Option<[f64; 3]>| dist(a, b).unwrap_or(0.0);
+    let leg = |a: Option<[f64; 3]>, b: Option<[f64; 3]>| dist(a, b).unwrap_or(f64::INFINITY);
     let mut order: Vec<usize> = Vec::new();
     let mut cyclic = false;
-    if n > 0 && n <= 8 {
+    if n > 0 && n <= 8 && places.iter().all(|p| dist(Some(origin), p.pos).is_some()) {
         // Depth-first over the orders the precedence allows, keeping the shortest.
         fn search(
             at: Option<[f64; 3]>,
@@ -376,17 +499,29 @@ pub fn order_stops(origin: [f64; 3], legs: &[Leg]) -> (Vec<Stop>, f64, bool) {
         }
     }
     let mut at = Some(origin);
-    let mut total = 0.0;
-    let stops = order
-        .into_iter()
-        .map(|j| {
-            let d = dist(at, places[j].pos);
-            total += d.unwrap_or(0.0);
-            at = places[j].pos.or(at);
-            let (buys, sells) = acts[j].clone();
-            Stop { place: places[j].clone(), buys, sells, leg_ly: d }
-        })
-        .collect();
+    let mut total = Some(0.0);
+    let mut stops = Vec::new();
+    let mut append = |j: usize, buys: Vec<Act>, sells: Vec<Act>| {
+        if buys.is_empty() && sells.is_empty() { return; }
+        let d = dist(at, places[j].pos);
+        total = total.zip(d).map(|(sum, leg)| sum + leg);
+        at = places[j].pos;
+        stops.push(Stop { place: places[j].clone(), buys, sells, leg_ly: d });
+    };
+    let mut visited = vec![false; n];
+    let mut returns = Vec::new();
+    for j in order {
+        let (buys, sales) = std::mem::take(&mut acts[j]);
+        let mut ready = Vec::new();
+        let mut later = Vec::new();
+        for (source, sale) in sales {
+            if source.is_none_or(|i| visited[i]) { ready.push(sale); } else { later.push(sale); }
+        }
+        append(j, buys, ready);
+        visited[j] = true;
+        if !later.is_empty() { returns.push((j, later)); }
+    }
+    for (j, sales) in returns { append(j, Vec::new(), sales); }
     (stops, total, cyclic)
 }
 
@@ -413,11 +548,31 @@ mod tests {
         // 0 → 20 (buy B) → 50 (buy A) → 60 (sell B) → 10 (sell A) = 20+30+10+50 = 110;
         // 0 → 20 → 50 → 10 → 60 = 20+30+40+50 = 140.
         assert_eq!(ids, vec![3, 1, 4, 2]);
-        assert!((total - 110.0).abs() < 1e-9);
+        assert!((total.unwrap() - 110.0).abs() < 1e-9);
         assert!(!cyclic);
         assert_eq!(stops[0].buys.len(), 1);
         assert_eq!(stops[3].sells, vec![("Gold".to_string(), 10, 200)]);
         assert_eq!(stops[0].leg_ly, Some(20.0));
+    }
+
+    #[test]
+    fn cyclic_trade_defers_only_outstanding_sales_and_counts_return_distance() {
+        let legs = [leg(Some((1, 10.)), (2, 30.)), leg(Some((2, 30.)), (1, 10.)), leg(None, (1, 10.))];
+        let (stops, total, cyclic) = order_stops([0.;3], &legs);
+        assert!(cyclic);
+        assert_eq!(total, Some(50.));
+        assert_eq!(stops.iter().map(|s| (s.place.market_id, s.buys.len(), s.sells.len())).collect::<Vec<_>>(),
+            [(1,1,1),(2,1,1),(1,0,1)]);
+    }
+
+    #[test]
+    fn unknown_station_does_not_bridge_a_trade_leg() {
+        let mut l = leg(Some((1, 10.)), (2, 30.));
+        l.from.as_mut().unwrap().0.pos = None;
+        let (stops, total, cyclic) = order_stops([0.;3], &[l]);
+        assert!(!cyclic);
+        assert_eq!(total, None);
+        assert!(stops.iter().all(|s| s.leg_ly.is_none()));
     }
 
     #[test]
@@ -426,7 +581,7 @@ mod tests {
         let (stops, total, _) = order_stops([0.0; 3], &legs);
         assert_eq!(stops.len(), 2, "one seller, one buyer");
         assert_eq!(stops[1].sells.len(), 2, "both sales at the buyer");
-        assert!((total - 30.0).abs() < 1e-9);
+        assert!((total.unwrap() - 30.0).abs() < 1e-9);
     }
 
     #[test]
@@ -469,6 +624,8 @@ mod tests {
         assert!(silver.found_to);
         // 394 t of free space shared: gold first (10,500 Cr/t profit, the 294 t still wanted), then silver (3,000 Cr/t).
         assert_eq!(bought.tonnes, 294);
+        assert_eq!(p.held_proceeds(), 6 * 20_000);
+        assert_eq!(p.purchase_margin(), 294 * 10_500 + 100 * 3_000);
         assert_eq!(silver.tonnes, 100);
         assert!(p.notes.iter().any(|n| n.starts_with("Silver: 100 of 400 t fit (hold space)")), "{:?}", p.notes);
         assert_eq!(p.revenue, 300 * 20_000 + 100 * 4_000);
@@ -476,6 +633,50 @@ mod tests {
         // Every stop on the trip; the gold seller comes before the gold buyer.
         let at = |name: &str| p.stops.iter().position(|s| s.place.station == name).unwrap();
         assert!(at("Mid Mart") < at("Buyer Port"));
+    }
+
+    #[test]
+    fn run_quote_windows_exclude_future_missing_and_expired_prices() {
+        assert!(fresh(100, 3699, 1.));
+        assert!(!fresh(100, 3700, 1.));
+        assert!(!fresh(0, 10, 1.));
+        assert!(!fresh(11, 10, 1.));
+        assert!(!pad_ok(None, Some('M')));
+        assert!(!pad_ok(Some('S'), Some('L')));
+        assert!(pad_ok(Some('L'), Some('M')));
+    }
+
+    #[test]
+    fn mixed_cargo_beats_greedy_under_a_shared_budget() {
+        let candidate = |buy, sell| Candidate {
+            symbol: "gold".into(), name: "Gold".into(), from: (place(1,0.),buy), to: (place(2,1.),sell),
+            max_t: 10, found_from: false, found_to: false,
+        };
+        let rows = [candidate(90,110),candidate(10,25)];
+        assert_eq!(mixed_load(&rows, 3, 100), (vec![0,3],true));
+        assert_eq!(mixed_load(&rows, 3, 110), (vec![1,2],true));
+    }
+
+    #[test]
+    fn repeated_market_matches_share_stock_and_demand() {
+        let t = TempDb::new("runplan-shared");
+        let db = t.db();
+        station(db, ("West", 9101, 10.), "W", 7101, json!([good("gold",0,0,250,80),good("silver",100,80,0,0)]));
+        station(db, ("East", 9102, 20.), "E", 7102, json!([good("gold",0,0,300,80),good("silver",90,80,0,0)]));
+        station(db, ("Hub", 9103, 15.), "H", 7103, json!([good("gold",100,100,0,0),good("silver",0,0,250,100)]));
+        db.flush().unwrap();
+        let mut input = PlanInput { orders: vec![], origin: [0.;3], cargo_capacity: 500, cargo_used: 0,
+            credits: 1000000, hold: vec![], use_hold: false, min_pad: None, carriers: true, radius: 100.,
+            cheapest: true, max_age_h: 72. };
+        for market_id in [7101,7102,7102] {
+            for (symbol,sell_here) in [("gold",true),("silver",false)] {
+                input.orders.push(Order { market_id,symbol:symbol.into(),name:symbol.into(),sell_here });
+            }
+        }
+        let p = plan(db,&input).unwrap();
+        for symbol in ["gold","silver"] {
+            assert_eq!(p.legs.iter().filter(|l| l.symbol==symbol).map(|l| l.tonnes).sum::<i64>(), 100);
+        }
     }
 
     #[test]
@@ -506,6 +707,6 @@ mod tests {
         assert_eq!(from, vec![("A Mart".to_string(), 30), ("B Mart".to_string(), 40)], "neither has 100 t: both are used");
         let names: Vec<&str> = p.stops.iter().map(|s| s.place.station.as_str()).collect();
         assert_eq!(names, vec!["B Mart", "A Mart", "Hub Port"], "on the way out");
-        assert!((p.distance_ly - 50.0).abs() < 1e-9);
+        assert!((p.distance_ly.unwrap() - 50.0).abs() < 1e-9);
     }
 }

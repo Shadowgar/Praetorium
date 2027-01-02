@@ -61,6 +61,9 @@ pub struct ModuleData {
 }
 
 impl ModuleData {
+    /// Variant key within this specific coriolis-data group and revision.
+    pub fn variant_id(&self) -> &str { &self.coriolis_id }
+
     /// A figure, 0 when the module has none.
     pub fn get(&self, key: &str) -> f64 {
         self.base(key).unwrap_or(0.0)

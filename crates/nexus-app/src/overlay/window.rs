@@ -89,6 +89,7 @@ pub struct OverlayPrefs {
     pub scale: f32,
     /// Keep the small empty island when there's nothing to say, instead of fading away (see-through or not).
     pub keep_minimal: bool,
+    pub keep_biology_open: bool,
     /// Stay visible whichever window is in front, not only the game or Praetorium.
     pub always_visible: bool,
     /// A see-through window around the island (applies after a restart). Off: the island is an opaque window of its
@@ -110,6 +111,7 @@ impl Default for OverlayPrefs {
             position_is_canvas: false,
             scale: 1.0,
             keep_minimal: false,
+            keep_biology_open: false,
             always_visible: false,
             see_through: false,
             vr: false,
@@ -219,6 +221,8 @@ pub struct Overlay {
 /// What the island's inputs are read from: when none of it changed, the model isn't read again.
 #[derive(Debug, Clone, PartialEq)]
 struct Key {
+    scope: u64,
+    fuel_percent: Option<u8>,
     objective: u64,
     events: u64,
     status: u64,
@@ -235,18 +239,40 @@ struct Key {
 impl Key {
     fn of(gs: &GameState, src: &Sources<'_>, ticking: bool) -> Key {
         Key {
+            scope: hash((&gs.cmdr.fid, &gs.cmdr.name, gs.session.start, gs.fleet.current_ship_id, gs.location.system_address, gs.journal_arrival_in_session)),
+            fuel_percent: src.fuel_percent,
             objective: hash(src.objective),
             events: gs.events_applied,
             status: gs.status_writes,
-            pins: hash(src.pins.iter().map(|p| (p.market_id, p.pinned_unix, p.sell_here, p.price, p.qty)).collect::<Vec<_>>()),
+            pins: hash(src.pins.iter().map(|p| (p.market_id, p.pinned_unix, p.sell_here, p.price, p.qty, &p.system, &p.station, &p.symbol, &p.name, p.carrier)).collect::<Vec<_>>()),
             // The stops ahead, where they start and where the route ends (not every stop: a route can have thousands).
-            route: hash(src.route.map(|r| (r.remaining().len(), r.waypoints.len(), r.remaining().first().map(|w| w.system.as_str()), r.waypoints.last().map(|w| w.system.as_str())))),
+            route: hash(src.route.map(|r| (r.id, r.remaining().len(), r.waypoints.len(), r.remaining().first().map(|w| w.system.as_str()), r.waypoints.last().map(|w| w.system.as_str())))),
             deposits: src.mining.deposits.len(),
             auto_copy: src.auto_copy,
             high_value: src.high_value,
             clock: ticking.then_some(src.now),
         }
     }
+}
+
+#[test]
+fn overlay_key_retires_old_commander_tank_and_replaced_itinerary() {
+    let mut gs = GameState::default();
+    let prefs = crate::pages::mining::MiningPrefs::default();
+    let mut src = Sources { fuel_percent: Some(25), objective: None, route: None, pins: &[], mining: &prefs,
+        auto_copy: false, high_value: 0, now: 0 };
+    let before = Key::of(&gs, &src, false);
+    gs.cmdr.fid = "A".into();
+    let commander = Key::of(&gs, &src, false);
+    assert_ne!(commander, before);
+    src.fuel_percent = None;
+    assert_ne!(Key::of(&gs, &src, false), commander);
+    let route = || crate::pages::navigation::PlannedRoute::new("Tour", String::new(), String::new(), vec![]);
+    let (a, b) = (route(), route());
+    src.route = Some(&a);
+    let original = Key::of(&gs, &src, false);
+    src.route = Some(&b);
+    assert_ne!(Key::of(&gs, &src, false), original);
 }
 
 fn hash(v: impl Hash) -> u64 {
@@ -297,6 +323,22 @@ impl Overlay {
     /// The window renderer supports a see-through overlay this run.
     pub fn see_through(&self) -> bool {
         self.see_through
+    }
+
+    pub fn retire_scope(&mut self) {
+        self.rhythm = Rhythm::default();
+        self.key = None;
+        self.inputs = Inputs::default();
+        self.alerted = true;
+    }
+
+    pub fn retire_ship(&mut self) {
+        self.rhythm.queue.retain(|a| !crate::alert_history::ship_specific(a));
+        if self.rhythm.showing.as_ref().is_some_and(|(a, _)| crate::alert_history::ship_specific(a)) {
+            self.rhythm.showing = None;
+            self.rhythm.last_open = None;
+        }
+        self.alerted = true;
     }
 
     /// An alert the app raised: the island may open for it.
@@ -358,10 +400,19 @@ impl Overlay {
                 ctx.request_repaint_after(Duration::from_secs_f64(4.0 - t.rem_euclid(4.0)));
                 if (t / 4.0) as i64 % 2 == 0 { compact.clone() } else { expanded.clone() }
             }
-            None => self.island(gs, src, prefs.keep_minimal, live, t),
+            None => self.island(gs, src, prefs.keep_minimal, prefs.keep_biology_open, live, t),
         };
-        // Shown only while the game or Praetorium is in front (unless kept visible), and while there's something to say.
-        let in_front = prefs.always_visible || prefs.vr || self.demo.is_some() || self.in_front != Some(false);
+        // Keep the locked cockpit island off the desktop controls, including
+        // the first docked frame. Preserve explicit visibility and editing.
+        let focused = ctx.input(|i| i.raw.viewports.get(&ViewportId::ROOT)
+            .is_some_and(|v| v.focused == Some(true) && v.minimized != Some(true)));
+        let obscures = focused && ctx.input(|i| i.raw.viewports.get(&ViewportId::ROOT)
+            .and_then(|v| v.inner_rect)).is_some_and(|root| {
+                let canvas = look.canvas() * draw::scale_of(ctx, &look);
+                self.position(ctx, prefs, canvas).is_some_and(|p| overlaps_header(p, canvas, root))
+            });
+        let in_front = self.demo.is_some() || (desktop_visible(prefs,self.in_front,focused,view.moment)
+            && visible_content(prefs, live, obscures, view.size, view.moment));
         let gone = view.size == Size::Gone;
         let view = if in_front { view } else { IslandView::default() };
         // See-through off, the window is the island's own: sized for this view before it shows (with nothing to show it
@@ -427,7 +478,7 @@ impl Overlay {
             self.sent.shown_at = Some(painted);
             s.hidden = false;
             ctx.request_repaint_of(self.id);
-        } else if !show && self.sent.visible == Some(true) {
+        } else if !show && self.sent.visible != Some(false) {
             ctx.send_viewport_cmd_to(self.id, ViewportCommand::Visible(false));
             self.sent.visible = Some(false);
             s.hidden = true;
@@ -468,10 +519,10 @@ impl Overlay {
     }
 
     /// The island's view, rebuilt only when what it reads has changed, or when it changes by itself.
-    fn island(&mut self, gs: Option<&GameState>, src: &Sources<'_>, keep_minimal: bool, live: bool, t: f64) -> IslandView {
+    fn island(&mut self, gs: Option<&GameState>, src: &Sources<'_>, keep_minimal: bool, biology: bool, live: bool, t: f64) -> IslandView {
         let fresh = match gs.filter(|_| live) {
             Some(gs) => {
-                let key = Key::of(gs, src, self.inputs.carrier.is_some());
+                let key = Key::of(gs, src, self.inputs.carrier.is_some() || self.inputs.target_scan.is_some());
                 if self.key.as_ref() != Some(&key) {
                     self.key = Some(key);
                     let inputs = Inputs::read(gs, src);
@@ -490,7 +541,8 @@ impl Overlay {
             }
         };
         let due = self.view.next_change.is_some_and(|n| t >= n);
-        if fresh || due || self.alerted || keep_minimal != self.keep_minimal {
+        if fresh || due || self.alerted || keep_minimal != self.keep_minimal || biology != self.rhythm.keep_biology_open {
+            self.rhythm.keep_biology_open = biology;
             self.alerted = false;
             self.keep_minimal = keep_minimal;
             self.view = self.rhythm.view(&self.inputs, keep_minimal, t);
@@ -506,7 +558,9 @@ impl Overlay {
             Some(c) => (c.rect.size(), c.rect.min.to_vec2()),
             None => (canvas, Vec2::ZERO),
         };
-        (self.position(ctx, prefs, canvas).map(|p| p + offset), size, offset)
+        // Focus changes visibility only. Never move the saved gameplay anchor.
+        let pos = self.position(ctx, prefs, canvas).map(|p| p + offset);
+        (pos, size, offset)
     }
 
     /// Moves the window to `pos` (points) when that's somewhere new, and notes when.
@@ -534,7 +588,22 @@ impl Overlay {
     /// Where the window goes: where it was dragged, or at its anchor on the game's monitor (points).
     fn position(&self, ctx: &Context, prefs: &OverlayPrefs, canvas: Vec2) -> Option<Pos2> {
         if let Some([x, y]) = prefs.position {
-            return Some(Pos2::new(x, y));
+            let saved = Pos2::new(x, y);
+            #[cfg(windows)]
+            {
+                let ppp = ctx.input(|i| i.raw.viewports.get(&self.id)
+                    .and_then(|v| v.native_pixels_per_point).or(i.viewport().native_pixels_per_point))
+                    .unwrap_or(1.) * ctx.zoom_factor();
+                let center = saved + canvas * 0.5;
+                if let Some([left, top, w, h]) = self.desktop.nearest_monitor(
+                    (center.x * ppp).round() as i32, (center.y * ppp).round() as i32)
+                {
+                    let origin = Pos2::new(left as f32, top as f32) / ppp;
+                    let room = (Vec2::new(w as f32, h as f32) / ppp - canvas).max(Vec2::ZERO);
+                    return Some(saved.clamp(origin, origin + room));
+                }
+            }
+            return Some(saved);
         }
         let info = |id: ViewportId| ctx.input(|i| i.raw.viewports.get(&id).cloned());
         let (own, root) = (info(self.id), info(ViewportId::ROOT));
@@ -616,9 +685,33 @@ impl Overlay {
     }
 }
 
+fn overlaps_header(pos: Pos2, canvas: Vec2, root: Rect) -> bool {
+    Rect::from_min_size(pos, canvas).intersects(Rect::from_min_size(root.min, Vec2::new(root.width(), 96.)))
+}
+
+fn visible_content(prefs: &OverlayPrefs, live: bool, overlap: bool, size: Size, moment: Option<super::Moment>) -> bool {
+    if prefs.vr || !prefs.locked || moment == Some(super::Moment::Alert) { return true; }
+    !overlap && (live || size != Size::Minimal)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlay_clears_only_intersecting_header() {
+        let root = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200., 800.));
+        let size = Vec2::new(400., 100.);
+        assert!(overlaps_header(Pos2::ZERO, size, root));
+        let prefs = OverlayPrefs { locked: true, vr: false, ..Default::default() };
+        assert!(!visible_content(&prefs, true, true, Size::Compact, None));
+        assert!(visible_content(&prefs, true, false, Size::Compact, None));
+        assert!(!visible_content(&prefs, false, false, Size::Minimal, None));
+        assert!(visible_content(&prefs, true, true, Size::Expanded, Some(super::super::Moment::Alert)));
+        for p in [Pos2::new(1300., 0.), Pos2::new(0., 200.)] {
+            assert!(!overlaps_header(p, size, root));
+        }
+    }
 
     #[test]
     fn the_canvas_goes_to_the_top_of_the_monitor() {
@@ -652,4 +745,25 @@ mod tests {
         assert_eq!((p.anchor, p.scale, p.see_through), (Anchor::Right, 1.5, false));
         assert_eq!(serde_json::from_str::<OverlayPrefs>("{}").expect("empty"), OverlayPrefs::default());
     }
+}
+
+fn desktop_visible(prefs:&OverlayPrefs, front:Option<bool>, focused:bool, moment:Option<super::Moment>) -> bool {
+    // A locked arrival summary duplicates the main client's docked information.
+    // Keep the user's always-visible choice for gameplay, other apps and alerts.
+    if prefs.vr { return true; }
+    if prefs.locked && focused && matches!(moment,Some(super::Moment::Docked)) { return false; }
+    prefs.always_visible || front!=Some(false)
+}
+
+#[test]
+fn docked_card_yields_to_client_even_when_pinned() {
+    use super::Moment;
+    let mut p=OverlayPrefs::default();
+    p.locked=true;
+    p.always_visible=true;
+    assert!(!desktop_visible(&p,None,true,Some(Moment::Docked)));
+    assert!(desktop_visible(&p,None,true,Some(Moment::Alert)));
+    assert!(desktop_visible(&p,Some(false),false,Some(Moment::Docked)));
+    p.locked=false;
+    assert!(desktop_visible(&p,Some(true),true,Some(Moment::Docked)));
 }

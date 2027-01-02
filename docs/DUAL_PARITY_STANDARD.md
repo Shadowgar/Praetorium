@@ -1,5 +1,9 @@
 # Praetorium Dual-Parity Implementation Standard
 
+## Current R12 direction — 16 December 2026
+
+Follow the [presentation freeze and recovery plan](design/unified-command-workspace/dashboard-r12/RECOVERY.md). This takes precedence over earlier stage sequencing, resource holds and per-phase acceptance instructions for R12. Keep 01–05 scoped decisions. Phase 06 gameplay acceptance remains open. When assigned, complete 07–12 as one native Rust/egui presentation package with a consolidated visual review. Preserve both parity inventories for final acceptance. Keep PR #69 draft and all 181 requirements intact. Separate authorization follows for targeted architecture and gameplay repairs, then integrated owner acceptance before roadmap continuation. No release or merge.
+
 Owner authorized 14 December 2026 following rejection of DASH-R12-NATIVE. Permanent, application-wide, mandatory for approved UI work. This is a governance standard, not evidence of implementation or blanket authority to edit application code.
 
 ## DP-01 — Binding references and precedence

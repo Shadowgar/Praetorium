@@ -441,6 +441,7 @@ impl NexusTools {
         };
         let mut entries: Vec<&nexus_model::history::LedgerEntry> = gs.history.ledger.iter().rev().filter(|e| e.ts >= since).collect();
         entries.sort_by_key(|e| std::cmp::Reverse(e.ts));
+        let comparison=crate::objectives::comparison::recorded(gs,since.0,&Default::default());
         let total = entries.len();
         let transfers = entries.iter().any(|e| e.category == LedgerCategory::Transfer);
         let totals: Vec<Value> = gs.history.totals_since(since).into_iter().map(|(c, income, expense)| json!({ "category": c.label(), "income": income, "expense": expense })).collect();
@@ -482,6 +483,9 @@ impl NexusTools {
                 "transactions_total": total, "transactions": tx, "totals": totals,
             });
             strip_nulls(&mut out);
+            if level==0 && comparison.iter().any(|s|s.contains("Cr/h")){
+                out["income_comparison"]=json!({"basis":crate::objectives::comparison::BASIS,"rows":comparison});
+            }
             if !notes.is_empty() {
                 out["notes"] = json!(notes);
             }
@@ -491,6 +495,10 @@ impl NexusTools {
     }
 
     pub(super) fn fleet(&self, a: &Value) -> Result<Value, String> {
+        if let Some(q)=arg_str(a,"fit"){
+            let model=self.model_in_scope()?;
+            return crate::refit::answer(&q,&model).map(|r|json!({"assessment":r.0})).ok_or_else(||"Specify a hull or current ship and role".into());
+        }
         let all_modules = arg_bool(a, "all_modules").unwrap_or(false);
         let query = a.get("ship").and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_u64().map(|n| n.to_string()))).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         let now = Timestamp::now();

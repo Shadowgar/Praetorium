@@ -29,6 +29,8 @@ impl Market {
         let service = MarketService::open(&dir, &screen.ctx);
         let state = MarketUi::new(MarketPrefs { tab, ..Default::default() });
         let mut game = GameState::default();
+        game.location.system = "Sol".into();
+        game.journal_arrival_in_session = true;
         game.location.star_pos = Some([0.0; 3]);
         let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
         Self { service, state, game, runtime, dir }

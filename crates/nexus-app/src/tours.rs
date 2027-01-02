@@ -19,10 +19,62 @@ pub mod limits {
     pub const SYSTEMS: RangeInclusive<u32> = 1..=2000;
 }
 
-/// The current ship's jump range, within what Spansh plans with.
+/// Zero denotes an unknown leg throughout the active route.
+pub(crate) fn leg_jumps(a: Option<[f64; 3]>, b: Option<[f64; 3]>, range: f64) -> u32 {
+    let Some((a, b)) = a.zip(b) else { return 0 };
+    if !range.is_finite() || range <= 0.0 { return 0; }
+    let n = (distance(a, b) / range).ceil();
+    if n >= 1.0 && n <= f64::from(u32::MAX) { n as u32 } else { 0 }
+}
+
+pub(crate) fn jump_label(route: &[Waypoint]) -> String {
+    match route.iter().try_fold(0u64, |n, w| (w.jumps > 0).then(|| n.checked_add(u64::from(w.jumps))).flatten()) {
+        Some(1) => "1 jump".into(),
+        Some(n) => format!("{n} jumps"),
+        None => "jumps unknown".into(),
+    }
+}
+
+/// Local leg estimates use the reported maximum without applying provider input limits.
+/// Zero propagates through leg_jumps as an unknown count.
+pub(crate) fn local_range(gs: &GameState) -> f64 {
+    gs.fleet.current().filter(|ship| !gs.awaiting_loadout && !ship.loadout_ts.is_zero()
+        && ship.loadout_ts >= gs.session.start && ship.loadout_ts >= gs.fleet.measurements.since)
+        .map(|ship| ship.max_jump_range).filter(|r| r.is_finite() && *r > 0.).unwrap_or(0.)
+}
+
+/// Editable planner input only. A provider default is not evidence of ship capability.
 pub fn jump_range(gs: &GameState) -> f64 {
-    let r = gs.fleet.current().map(|s| (s.max_jump_range * 10.0).round() / 10.0).filter(|r| *r > 0.0).unwrap_or(20.0);
-    r.clamp(*limits::RANGE_LY.start(), *limits::RANGE_LY.end())
+    let range = local_range(gs);
+    if range == 0. { return 20.; }
+    ((range * 10.).round() / 10.).clamp(*limits::RANGE_LY.start(), *limits::RANGE_LY.end())
+}
+
+pub(crate) fn range_note(gs: &GameState, input: f64) -> Option<String> {
+    let reported = local_range(gs);
+    if reported == 0. {
+        Some(format!("Planning with {input:.1} ly · current ship range unconfirmed."))
+    } else if (reported - input).abs() > 0.05 {
+        Some(format!("Planner {input:.1} ly · recorded ship maximum {reported:.1} ly. Check loaded range."))
+    } else { None }
+}
+
+#[test]
+fn provider_default_does_not_supply_local_leg_evidence() {
+    use nexus_journal::Timestamp;
+    let mut gs = GameState::default();
+    assert_eq!(jump_range(&gs), 20.);
+    let leg = |gs: &GameState| leg_jumps(Some([0.; 3]), Some([18.,0.,0.]), local_range(gs));
+    assert_eq!(leg(&gs), 0);
+    gs.fleet.current_ship_id = Some(1);
+    let mut ship = nexus_model::fleet::Ship::new(1, "adder");
+    ship.loadout_ts = Timestamp(8);
+    ship.max_jump_range = 6.;
+    gs.fleet.ships.insert(1, ship);
+    assert_eq!(leg(&gs), 3);
+    assert!(range_note(&gs, jump_range(&gs)).is_some());
+    gs.session.start = Timestamp(10);
+    assert_eq!(leg(&gs), 0);
 }
 
 /// Keeps a planner's jump range on the ship you fly: while `range` holds the ship's range it was last given (`auto`),
@@ -119,12 +171,16 @@ pub struct Stop {
 /// A tour through `stops`: planets in one system share a stop, and each leg goes to the nearest
 /// system not yet visited (stops without coordinates come last).
 pub fn tour_through(kind: &'static str, summary: String, origin: Option<[f64; 3]>, range_ly: f64, stops: Vec<Stop>) -> PlannedRoute {
+    build_tour(kind, summary, origin, range_ly, stops, false)
+}
+
+pub(crate) fn build_tour(kind: &'static str, summary: String, origin: Option<[f64; 3]>, range_ly: f64, stops: Vec<Stop>, preserve_order: bool) -> PlannedRoute {
     let mut systems: Vec<Stop> = Vec::new();
     for s in stops {
         match systems.iter_mut().find(|x| x.system.eq_ignore_ascii_case(&s.system)) {
             Some(x) => {
                 x.note = format!("{}, {}", x.note, s.note);
-                x.value += s.value;
+                x.value = x.value.saturating_add(s.value);
             }
             None => systems.push(s),
         }
@@ -132,7 +188,7 @@ pub fn tour_through(kind: &'static str, summary: String, origin: Option<[f64; 3]
     let mut here = origin;
     let mut ordered = Vec::with_capacity(systems.len());
     while !systems.is_empty() {
-        let next = match here {
+        let next = match here.filter(|_| !preserve_order) {
             Some(h) => systems
                 .iter()
                 .enumerate()
@@ -142,18 +198,13 @@ pub fn tour_through(kind: &'static str, summary: String, origin: Option<[f64; 3]
             None => 0,
         };
         let s = systems.remove(next);
-        let leg = match (here, s.pos) {
-            (Some(a), Some(b)) => distance(a, b),
-            _ => 0.0,
-        };
-        if s.pos.is_some() {
-            here = s.pos;
-        }
+        let jumps = leg_jumps(here, s.pos, range_ly);
+        here = s.pos;
         ordered.push(Waypoint {
             system: s.system,
             pos: s.pos,
             star_class: None,
-            jumps: (leg / range_ly.max(1.0)).ceil().max(1.0) as u32,
+            jumps,
             neutron: false,
             refuel: false,
             scoopable: None,
@@ -177,6 +228,17 @@ mod tests {
         assert_eq!(wider_radii(25).collect::<Vec<_>>(), vec![100, 250, 500, 1000]);
         assert_eq!(wider_radii(250).collect::<Vec<_>>(), vec![500, 1000]);
         assert_eq!(wider_radii(1000).count(), 0);
+    }
+
+    #[test]
+    fn unknown_legs_do_not_become_one_jump() {
+        let mut missing = stop("Unknown", 20.0, "A");
+        missing.pos = None;
+        let r = tour_through("Test", String::new(), None, 50.0, vec![missing, stop("Far", 300.0, "B")]);
+        assert_eq!(r.waypoints.iter().map(|w| w.jumps).collect::<Vec<_>>(), [0, 0]);
+        assert_eq!(jump_label(&r.waypoints), "jumps unknown");
+        assert_eq!(leg_jumps(Some([0.0; 3]), Some([f64::NAN; 3]), 50.0), 0);
+        assert_eq!(leg_jumps(Some([0.0; 3]), Some([1.0; 3]), f64::INFINITY), 0);
     }
 
     #[test]
@@ -206,5 +268,24 @@ mod tests {
         r.advance("Home");
         assert!(r.remaining().is_empty());
         assert!(r.complete(), "the in-game route takes over");
+        assert_eq!(r.skipped(), 1);
+        assert!(r.visited(0) && !r.visited(1) && r.visited(2) && r.visited(3));
+        assert!(r.end_label().contains("skipped"));
+
+        let mut loop_route = PlannedRoute::new("Loop", String::new(), String::new(), vec![w("A"), w("B"), w("Home")]);
+        let mut game = nexus_model::GameState::default();
+        game.location.system = "Home".into();
+        loop_route.advance_for(&game);
+        assert_eq!(loop_route.remaining().len(), 3);
+        for (i, system) in ["A", "B", "Home"].into_iter().enumerate() {
+            game.history.jumps.push(nexus_model::history::JumpRecord {
+                ts: nexus_journal::Timestamp(i as i64 + 1), ship: Some(7),
+                system: system.into(), address: i as u64 + 1, pos: None,
+                dist: 10., fuel_used: 1., carrier: false,
+            });
+        }
+        loop_route.advance_for(&game);
+        assert!(loop_route.complete());
+        assert_eq!(loop_route.skipped(), 0);
     }
 }

@@ -8,6 +8,7 @@ pub(crate) mod project;
 
 #[derive(Default)]
 pub(crate) struct Presentation {
+    pub snapshots: Vec<crate::assistant::Snapshot>,
     pub blocks: Vec<Block>,
     pub follow_ups: Vec<String>,
 }

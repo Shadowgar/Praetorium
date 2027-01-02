@@ -38,6 +38,7 @@ pub fn show(ctx: &egui::Context, settings: &mut Settings, gs: Option<&GameState>
                             gs.cmdr.name, count(journal_files, "journal file"), count(gs.history.jumps.len(), "jump"),
                             count(gs.history.visited_count(), "system"), count(gs.fleet.ships.len(), "ship"))
                     }
+                    None if journal_files > 0 => "Journals found. Waiting for the game to identify the active commander.".into(),
                     None => "No commander found in the journal folder yet. Start the game and Praetorium picks everything up live.".to_string(),
                 };
                 ui.add(egui::Label::new(RichText::new(line).size(size::CALLOUT).color(pal::dim())).wrap());
@@ -45,13 +46,13 @@ pub fn show(ctx: &egui::Context, settings: &mut Settings, gs: Option<&GameState>
                 group(ui, |g| {
                     g.switch(&mut settings.tts_enabled, "Speak important alerts", "High-value bodies, sample spacing, fuel, interdictions…");
                     let feed_help = if crate::launch::isolated() {
-                        "Saved preference. Live market reception is disabled in isolated mode."
+                        "Saved preference. Live market reception is disabled in local-only mode."
                     } else {
                         "Receive current prices shared by other commanders through EDDN."
                     };
                     g.switch(&mut settings.accounts.eddn_listen, "Receive the live market feed", feed_help);
                     let upload_help = if crate::launch::isolated() {
-                        "Saved preference. Uploads are disabled in isolated mode."
+                        "Saved preference. Uploads are disabled in local-only mode."
                     } else if UploadService::Eddn.approval() != Approval::Approved {
                         "Saved preference. EDDN sharing awaits Praetorium owner approval."
                     } else {

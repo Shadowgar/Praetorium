@@ -21,6 +21,7 @@ fn populated_search_and_route_actions() {
     let mut gs = GameState::default();
     gs.location.star_pos = Some([0.0; 3]);
     gs.location.system = "Sol".into();
+    gs.journal_arrival_in_session = true;
     let mut st = WhereUi { material: Some("Monazite"), to: "Finish".into(), ..Default::default() };
     let query = Query { around: Around::Here([0.0; 3]), radius_ly: 100.0, class: None, volcanism: None, min_locations: 1, max_ls: 0, material: st.material };
     st.near_query = Some(query.clone());
@@ -51,6 +52,14 @@ fn populated_search_and_route_actions() {
     assert_eq!(s.copied.last().unwrap(), "Synuefe AB-C d1234-56789");
     s.click(icon::PATH, &mut draw);
     s.click("Follow this route", &mut draw);
+    gs.location.hyperspace = true;
+    s.settle(|ui| {
+        assert!(show(ui, &gs, &mut st, &sp, rt.handle(), None).is_none());
+    });
+    s.rect("In transit");
+    assert!(s.find("Follow this route").is_none());
+    assert!(st.near.last.is_none() && st.route.last.is_none());
+    assert_eq!(st.to, "Finish");
     assert_eq!(actions.len(), 4);
     assert!(matches!(&actions[0], Action::PlotTo(name) if name == "Beta"));
     assert!(matches!(&actions[1], Action::Follow(route) if route.waypoints.len() == 2));

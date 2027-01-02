@@ -27,12 +27,43 @@ Explicitly accept one concrete survey/local activity after revalidation. Preserv
 
 Alpha.8 reads alpha.7 V3 mission checkpoints. Once alpha.8 saves a measured mission, alpha.7 cannot read that scope because its reader expects the original checkpoint encoding. Both versions use the same V3 SQL schema. Before using alpha.8 on a production profile, the owner must decide how to retain a verified alpha.7-compatible recovery point. Returning to that point requires an owner-authorized offline recovery with both executables closed. Preserve the newer database separately and account for newer progress before choosing to restore the earlier state.
 
+## Mining checkpoints after Alpha.35
+
+Development builds can read the earlier three-field and four-field V3 checkpoints. The five-field mining checkpoint adds the current extraction balance, sales, losses and replay evidence. Alpha.35 cannot resume it. On a disposable migrated profile, the installed Alpha.35 offline reader accepted the earlier database, then refused both recovery and rollback after the new checkpoint was saved. The database stayed byte-for-byte unchanged. The development reader resumed partial progress and restored the completed V3 mission after a V2 export.
+
+Keep the complete newer profile and its receipts together. Do not reset the database or remove checkpoint fields to make an older executable open it. Returning to an earlier production profile requires a separately approved recovery point. No production downgrade was performed.
+
+## Pending proposals and older readers
+
+V3 stores individual market fills in the existing evidence rows, subject to the 24-record step limit and 1 MiB mission scope budget. Each fill needs a distinct journal line digest. Indistinguishable repeats count once. At a limit, retain the verified evidence and stop progression.
+
+Ordinary purchases and sales retain at most 24 evidence rows per step. On the next validated fill, two adjacent rows from the same step and market can share a subtotal at the later locator. Each group retains up to 24 distinct line digests including the locator. Quantities and amounts use checked addition. The original journal remains the source for individual lines and times. A full set of groups or a failed validation stops attribution for review. Existing blocked records are never automatically resumed. Keep the original journals and profile.
+
+Alpha.36 reads only one full transaction per trade step. In the prepared sibling only, completed split steps carry aggregate quantities and totals at the final locator. Incomplete purchase or sale rows remain only in the original, and affected open trades are blocked in the sibling. Use the original with the newer build to resume partial work or inspect individual receipts.
+
+Once a newer build has saved the pending proposal schema, even an empty table can prevent older readers opening the store. A V2 export alone does not remove that schema. Close the app and preserve the full profile and recovery files. Keep every copy private under the same account. Never point an older reader at the upgraded original.
+
+For Alpha.36 use the newer executable with `--objective-storage prepare-alpha36 <absolute-profile-directory>`. Verify the published `.alpha36-fallback` sibling with Alpha.36 using `--objective-storage recover-v3 <absolute-fallback-directory>` for V3. Use only that sibling for the older process with `PRAETORIUM_HOME` and `--offline`. Preserve any unfinished staging directory and stop on error. For Alpha.35 follow the migrated-profile procedure below.
+
+Both preparations omit pending proposals from the isolated copy, including affected V3 recovery snapshots. The newer executable checks the copied recovery chain and updates affected snapshot hashes before publication. The original keeps the proposal, mission records and recovery chain. Resume with the newer executable on the original. Keep any edits in the fallback separately. There is no automatic merge.
+
+## Preparing a separate Alpha.35 fallback in development
+
+Use this procedure only on a closed, authorized profile originally migrated from V2. A fresh V3 profile needs its own verified earlier backup. Use a private local directory with enough free space for the entire profile and recovery generations. The copy includes private records and may include credentials. Keep it under the same account and access controls.
+
+1. Close Praetorium. Use the newer executable with `--objective-storage prepare-alpha35 <absolute-profile-directory>`. This command is absent from installed Alpha.35. It refuses existing targets, profile links and pending database sidecars. It checks file hashes before publishing a sibling directory with the suffix `.alpha35-fallback`. The original remains authoritative.
+2. The new directory contains a verified V2 objective projection and retained V3 generation. Missions remain in the retained generation and the original. Use Alpha.35 with `--objective-storage recover-v3 <absolute-fallback-directory>` to verify the copy before using it. Stop on any error. Preserve an unfinished `.alpha35-preparing` directory separately for recovery.
+3. For a temporary offline fallback, set `PRAETORIUM_HOME` for the Alpha.35 process only to the absolute fallback directory and launch it with `--offline`. Verify the selected profile. Leave the original closed. Do not enable uploads or change linked provider accounts from the copy.
+4. Close Alpha.35. Keep the fallback separate, including any new records. Resume the newer executable with the original profile. Changes made in the copy do not merge. To verify an unedited fallback independently, the newer executable can run `--objective-storage restore-v3 <absolute-fallback-directory>`. Divergent V2 edits block restoration. Never overwrite the original with the fallback.
+
 ## Offline commands
 
 Run the executable with `--objective-storage <operation> <absolute-profile-directory>` while both executables are closed. Exercise the procedure on a disposable profile. Production use is subject to a separate owner decision.
 
 | Operation | Effect |
 | --- | --- |
+| `prepare-alpha36` | Prepare an isolated Alpha.36 sibling without the pending proposal extension. |
+| `prepare-alpha35` | Prepare a separate Alpha.35 V2 sibling from a migrated V3 profile as described above. |
 | `initialize-v3` | Initialize an explicitly selected empty objective profile with its own V3 receipt. |
 | `migrate-v3` | Convert a verified V2 profile. Retain a hash-verified V2 copy and leave the CORE-01 receipts and backup in place. |
 | `recover-v3` | Verify the current operation receipt and finish interrupted preparation or publication for the recorded generation. It can also recover a recognized active database. |

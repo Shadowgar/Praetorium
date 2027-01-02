@@ -46,7 +46,7 @@ impl EddnReception {
     pub fn label(self) -> &'static str {
         match self {
             Self::Disabled => "EDDN reception is switched off in Accounts & sync.",
-            Self::Isolated => "EDDN reception is unavailable in isolated mode.",
+            Self::Isolated => "EDDN reception is unavailable in local-only mode.",
             Self::DatabaseUnavailable => "EDDN reception is unavailable because the galaxy database couldn't be opened.",
             Self::SubscriberUnavailable => "The EDDN subscriber is inactive.",
             Self::Connecting => "Connecting to the EDDN feed...",
@@ -73,6 +73,7 @@ pub(crate) fn relevant(event: &str, line: &str) -> bool {
 }
 
 pub struct MarketService {
+    pub inbound: crate::inbound::Readout,
     pub db: Option<GalaxyDb>,
     pub db_error: Option<String>,
     eddn: Option<EddnHandle>,
@@ -92,10 +93,15 @@ pub struct MarketService {
 }
 
 impl MarketService {
+    #[cfg(test)]
     pub fn open(data_dir: &Path, ctx: &egui::Context) -> MarketService {
+        Self::open_reporting(data_dir, ctx, |_| {})
+    }
+
+    pub fn open_reporting(data_dir: &Path, ctx: &egui::Context, progress: impl FnMut(&'static str)) -> MarketService {
         let (watch_requests, requests) = crossbeam_channel::unbounded();
         let (results, watch_results) = crossbeam_channel::unbounded();
-        let (db, db_error) = match GalaxyDb::open(data_dir.join("galaxy.db")) {
+        let (db, db_error) = match GalaxyDb::open_reporting(data_dir.join("galaxy.db"), Default::default(), progress) {
             Ok(db) => (Some(db), None),
             Err(e) => {
                 tracing::error!("galaxy database: {e}");
@@ -104,7 +110,7 @@ impl MarketService {
         };
         let watch_job = db.as_ref().map(|db| start_watcher(db.clone(), requests, results, ctx.clone()));
         MarketService {
-            db, db_error, eddn: None, stats: None, stats_job: None, stats_error: None, stats_at: None, import: None,
+            inbound: Default::default(), db, db_error, eddn: None, stats: None, stats_job: None, stats_error: None, stats_at: None, import: None,
             watch: WatchState::default(), watch_requests, watch_results, watch_job, watch_error: None, ctx: ctx.clone(),
         }
     }
@@ -208,7 +214,7 @@ impl MarketService {
 
     pub fn eddn_reception(&self, listen: bool, isolated: bool) -> EddnReception {
         EddnReception::resolve(listen, isolated, self.db.is_some(),
-            self.eddn.as_ref().map(|handle| handle.stats().is_connected()))
+            self.eddn.as_ref().filter(|handle| handle.is_running()).map(|handle| handle.stats().is_connected()))
     }
 
     /// (connected, messages per minute) while the feed is on; cheap enough for every frame.
@@ -227,6 +233,11 @@ impl MarketService {
             nexus_data::names::group_digits(s.total_messages as i64),
             nexus_data::names::group_digits(s.stored as i64)
         );
+        if s.connected && s.messages_per_minute == 0 {
+            line.push_str(" · waiting for community messages");
+        } else if s.connected {
+            line.push_str(" · receiving community data");
+        }
         if !s.connected
             && let Some(e) = &s.last_error
         {
@@ -324,14 +335,15 @@ struct WatchScope {
 
 impl WatchScope {
     fn capture(model: &Model) -> Option<Self> {
-        let location = &model.active()?.location;
+        let game = model.active()?;
+        let location = &game.location;
         Some(Self {
             commander: (model.source_generation(), model.active_generation()),
             system: location.system.clone(),
             system_address: location.system_address,
             arrived: location.last_arrival,
             hyperspace: location.hyperspace,
-            origin: location.star_pos.filter(|_| !location.hyperspace),
+            origin: crate::station::departure_pos(game),
         })
     }
 }
@@ -551,8 +563,78 @@ pub enum ImportSource {
     File(PathBuf),
 }
 
+#[cfg(windows)]
+fn available_bytes(parent: &Path) -> Result<u64, String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let path: Vec<_> = parent.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut available = 0;
+    // SAFETY: path is NUL terminated and the only requested output is writable.
+    if unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut available, std::ptr::null_mut(), std::ptr::null_mut()) } == 0 {
+        return Err(format!("Cannot verify database free space: {}", std::io::Error::last_os_error()));
+    }
+    Ok(available)
+}
+
+#[cfg(unix)]
+fn available_bytes(parent: &Path) -> Result<u64, String> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(parent.as_os_str().as_bytes()).map_err(|e|e.to_string())?;
+    let mut info = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: path is NUL terminated and the output is read only after success.
+    unsafe {
+        if libc::statvfs(path.as_ptr(), info.as_mut_ptr()) != 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        let info = info.assume_init();
+        Ok((info.f_bavail as u64).saturating_mul(info.f_frsize as u64))
+    }
+}
+
+fn import_headroom(free: u64, wal: u64) -> Result<(), String> {
+    // Leave room for a checkpoint and concurrent live writes. This is a stop
+    // threshold, not an estimate of the final database size.
+    let minimum = (2_u64 << 30).saturating_add(wal);
+    if free < minimum {
+        return Err(format!("Import paused for disk space. {} bytes free, {} bytes below the current safety threshold. Free space on the database drive before retrying. Keep the database, WAL and SHM files together.", free, minimum-free));
+    }
+    Ok(())
+}
+
+#[derive(Default, Clone, Copy)]
+pub struct ImportStorage {
+    pub main: u64,
+    pub wal: u64,
+    pub shm: u64,
+    pub free: u64,
+}
+
+impl ImportStorage {
+    pub fn read(path: &Path) -> Result<Self,String> {
+        let size = |suffix:&str| {
+            let mut name = path.as_os_str().to_owned();
+            name.push(suffix);
+            match std::fs::metadata(name) {
+                Ok(m) => Ok(m.len()),
+                Err(e) if e.kind()==std::io::ErrorKind::NotFound && !suffix.is_empty() => Ok(0),
+                Err(e) => Err(e.to_string()),
+            }
+        };
+        Ok(Self { main:size("")?, wal:size("-wal")?, shm:size("-shm")?,
+            free:available_bytes(path.parent().ok_or("Database folder unavailable")?)? })
+    }
+}
+
+#[test]
+fn station_import_reserves_wal_and_reports_exact_shortfall() {
+    let reserve = 2_u64 << 30;
+    assert!(import_headroom(reserve+500,500).is_ok());
+    assert!(import_headroom(reserve+123,500).unwrap_err().contains("377 bytes below"));
+}
+
 #[derive(Default)]
 pub struct ImportStatus {
+    pub storage: Option<ImportStorage>,
     pub source: String,
     /// Compressed size, when known (progress = bytes_read / total).
     pub total_bytes: Option<u64>,
@@ -583,7 +665,10 @@ impl MarketService {
             && let Some(outcome) = import.worker.as_mut().and_then(Job::poll_outcome)
         {
             import.worker = None;
-            import.status.lock().finished = Some(outcome.and_then(|result| result));
+            let result = outcome.and_then(|result| result);
+            let mut status = import.status.lock();
+            if let Ok(summary) = &result { status.progress = summary.progress.clone(); }
+            status.finished = Some(result);
         }
         self.import.as_ref()
     }
@@ -603,6 +688,12 @@ impl MarketService {
         let cancel = Arc::new(AtomicBool::new(false));
         let (st, stop, progress_ctx, rt) = (status.clone(), cancel.clone(), ctx.clone(), rt.clone());
         let worker = Job::spawn(ctx, move || {
+            let check = || {
+                let space = ImportStorage::read(db.path())?;
+                st.lock().storage = Some(space);
+                import_headroom(space.free, space.wal)
+            };
+            check()?;
             let opened: Result<(Box<dyn Read + Send>, Option<u64>), String> = match src {
                 ImportSource::Url(url) => http_reader(&url, &rt).map(|(r, n)| (Box::new(r) as Box<dyn Read + Send>, n)),
                 ImportSource::File(path) => std::fs::File::open(&path)
@@ -614,12 +705,23 @@ impl MarketService {
             };
             let result = opened.and_then(|(reader, total)| {
                 st.lock().total_bytes = total;
-                db.import_spansh_dump(reader, |p| {
+                let mut pressure = None;
+                let mut summary = db.import_spansh_dump(reader, |p| {
                     st.lock().progress = p.clone();
                     progress_ctx.request_repaint();
-                    !stop.load(Ordering::Relaxed)
-                })
-                .map_err(|e| e.to_string())
+                    pressure = check().err();
+                    pressure.is_none() && !stop.load(Ordering::Relaxed)
+                }).map_err(|e| e.to_string())?;
+                if let Some(reason) = pressure {
+                    summary.cancelled = false;
+                    summary.stopped = Some(reason);
+                }
+                if !summary.cancelled && summary.stopped.is_none() && summary.stream_error.is_none()
+                    && total.is_some_and(|n| summary.progress.bytes_read < n) {
+                    summary.stream_error = Some("Stream ended before the announced size.".into());
+                }
+                st.lock().storage = ImportStorage::read(db.path()).ok();
+                Ok::<_, String>(summary)
             });
             if let Err(e) = &result {
                 tracing::warn!("galaxy import failed: {e}");
@@ -633,8 +735,8 @@ impl MarketService {
 /// An HTTP body as a blocking `Read`, downloaded on the shared runtime with back-pressure (at most
 /// 64 chunks buffered), so a 4.5 GB dump never sits in memory or on disk.
 fn http_reader(url: &str, rt: &tokio::runtime::Handle) -> Result<(BodyReader, Option<u64>), String> {
-    if crate::launch::isolated() {
-        return Err("Network downloads are unavailable in an isolated run.".into());
+    if crate::launch::local_only() {
+        return Err("Network downloads are unavailable in local-only mode.".into());
     }
     let (meta_tx, meta_rx) = tokio::sync::oneshot::channel::<Result<Option<u64>, String>>();
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Vec<u8>, String>>(64);

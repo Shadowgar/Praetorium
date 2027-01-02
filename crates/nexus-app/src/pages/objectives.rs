@@ -21,18 +21,22 @@ pub(crate) struct TrackedMission {
 pub struct ObjectiveUi {
     selected: Option<Id>,
     pub(crate) conversation_hidden: bool,
+    pub(crate) narrow_conversation: bool,
     tracked: Option<TrackedMission>,
     journal_rewards: Vec<crate::objectives::mission::RewardRow>,
     pub(crate) open_tracked: bool,
     plan: Option<PlanProposal>,
-    recommendation: Option<(crate::objectives::plan::DisplayRevision, Option<std::sync::Arc<PlanProposal>>)>,
     plan_expired: bool,
     plan_error: Option<(Id, PlanError)>,
+    pub(crate) reset_scroll: bool,
+    reveal_preview: bool,
+    reveal_evidence: Option<Id>,
     mission_preview: Option<(Id, crate::objectives::mission::Choice)>,
     editor: Option<Editor>,
     note: Option<Note>,
     report: String,
     confirm: Option<Confirm>,
+    saving_report: bool,
     saving_editor: bool,
     saving_note: bool,
     saving_offer: Option<bool>,
@@ -129,6 +133,10 @@ struct Editor {
 }
 
 impl Editor {
+    fn describe() -> Self {
+        Self { goal_text: Some(String::new()), ..Self::new(None, Draft::default()) }
+    }
+
     fn new(id: Option<Id>, draft: Draft) -> Self {
         let (metric, target) = match &draft.criterion {
             Criterion::OngoingIncome => (Metric::Income, String::new()),
@@ -227,7 +235,7 @@ impl Editor {
                 .horizontal_wrapped(|ui| {
                     if widgets::primary_button(ui, "Review draft").clicked() {
                         Some(true)
-                    } else if widgets::button(ui, "Back to manual entry").clicked() {
+                    } else if widgets::button(ui, "Manual entry").clicked() {
                         Some(false)
                     } else {
                         None
@@ -267,6 +275,15 @@ impl Editor {
             self.error = None;
             return None;
         }
+        if self.draft.fitting.is_some() {
+            ui.heading(&self.draft.title);
+            ui.label(&self.draft.description);
+            ui.label(&self.draft.constraints);
+            if let Some(order)=&self.draft.fitting {ui.collapsing("Full loadout and materials",|ui|ui.label(order.requirements()));}
+            for step in &self.draft.steps {ui.label(format!("• {}",step.text));}
+            ui.small("Changes require a fresh comparison. No purchases are automated.");
+            if self.id.is_some() {return None;}
+        } else {
         ui.label("What do you want to achieve?");
         ui.add(
             egui::TextEdit::singleline(&mut self.draft.title)
@@ -313,6 +330,7 @@ impl Editor {
                 ui.label("Praetorium keeps these as reminders for you to review.");
             });
         ui.collapsing("Checklist (optional)", |ui| self.checklist(ui));
+        }
 
         if let Some(error) = &self.error {
             ui.colored_label(crate::theme::pal::warn(), error);
@@ -365,11 +383,16 @@ impl Editor {
         ui.label("New tasks start unfinished. Choose Milestone for a major checkpoint, such as reaching Colonia.");
         ui.label("Check off tasks from the objective details.");
         let mut remove = None;
+        let task_id = ui.id().with("checklist-entry");
         for (index, step) in self.draft.steps.iter_mut().enumerate() {
             ui.push_id(index, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(format!("Task {}", index + 1));
-                    ui.add(egui::TextEdit::singleline(&mut step.text).char_limit(MAX_TITLE));
+                    let label = ui.label(format!("Task {}", index + 1));
+                    ui.add(egui::TextEdit::singleline(&mut step.text)
+                        .id(task_id.with(index))
+                        .desired_width((ui.available_width() - 8.).clamp(80., 280.))
+                        .char_limit(MAX_TITLE))
+                        .labelled_by(label.id);
                     egui::ComboBox::from_id_salt("task_kind")
                         .selected_text(if step.milestone { "Milestone" } else { "Task" })
                         .show_ui(ui, |ui| {
@@ -392,6 +415,7 @@ impl Editor {
             )
             .clicked()
         {
+            ui.memory_mut(|m| m.request_focus(task_id.with(self.draft.steps.len())));
             self.draft.steps.push(Step {
                 text: String::new(),
                 milestone: false,
@@ -402,12 +426,67 @@ impl Editor {
 }
 
 impl ObjectiveUi {
+    // Reuse the same editor and preserve drafts even when opened from the Dashboard.
+    pub(crate) fn dashboard_entry(&mut self, create: bool) {
+        self.narrow_conversation = false;
+        if !self.has_draft() {
+            self.reset_scroll = true;
+            self.selected = None;
+            if create { self.editor = Some(Editor::describe()); }
+        }
+    }
+
+    pub(crate) fn proposal_guidance(proposal: &PlanProposal) -> Option<super::dashboard::Guidance> {
+        use crate::objectives::executive::Decision;
+        use super::dashboard::Guidance;
+        let mission = proposal.mission.as_ref()?;
+        let (label, item) = match mission.executive_decision() {
+            Some(Decision::Conditional { candidate, .. }) => ("Verify preparation first", candidate),
+            Some(Decision::Insufficient(_)) => return None,
+            _ => (if mission.ai_source_local() { "Local recommendation" } else { "AI-assisted recommendation" },
+                mission.ranked_opportunities().first()?.to_owned()),
+        };
+        Some(Guidance { label, action: item.short_action().to_string(), target: item.destination.clone(),
+            reason: if item.requires.is_empty() { item.outcome.clone() } else { item.requires.clone() } })
+    }
+
+    pub(crate) fn retire_scope(&mut self) {
+        let conversation_hidden = self.conversation_hidden;
+        *self = Self { conversation_hidden, ..Default::default() };
+    }
+
     pub(crate) fn show_active_conversation(&mut self) {
+        self.narrow_conversation = true;
         self.selected = None;
         self.conversation_hidden = false;
     }
 
+    pub(crate) fn has_draft(&self) -> bool {
+        self.editor.is_some() || self.note.is_some() || self.confirm.is_some() || !self.report.trim().is_empty()
+            || self.saving_editor || self.saving_note
+    }
+
+    pub(crate) fn preview_candidate(&mut self, id: Id, choice: crate::objectives::mission::Choice) {
+        self.select_for_review(id);
+        self.reveal_preview = true;
+        self.mission_preview = Some((id, choice));
+    }
+
+    pub(crate) fn review_evidence(&mut self, id: Id) -> bool {
+        self.narrow_conversation = false;
+        if self.has_draft() {
+            return false;
+        }
+        self.select_for_review(id);
+        self.reveal_evidence = Some(id);
+        true
+    }
+
     pub(crate) fn select_for_review(&mut self, id: Id) {
+        self.reveal_evidence = None;
+        self.narrow_conversation = false;
+        self.reset_scroll = true;
+        self.reveal_preview = false;
         self.selected = Some(id);
         self.editor = None;
         self.confirm = None;
@@ -430,6 +509,7 @@ impl ObjectiveUi {
     }
 
     pub fn submission_failed(&mut self) {
+        self.saving_report = false;
         self.saving_editor = false;
         self.saving_note = false;
     }
@@ -461,7 +541,9 @@ pub fn show(
             TrackedMission {
                 title: mission.title.clone(),
                 status: if mission.details_unknown { "Journal snapshot · details unavailable" }
-                    else if mission.is_done() { "Turn-in pending" } else { "Active in game" },
+                    else if mission.redirected { "Redirected · check in game" }
+                    else if mission.target_reached() { "Target count reached · verify" }
+                    else { "Active in game" },
                 progress,
             }
         });
@@ -513,7 +595,9 @@ pub fn show(
         return None;
     }
     if service.busy() {
-        if service.memory(model).is_none() {
+        if service.catching_up() {
+            ui.label("Updating mission progress from the journal. Saved progress is shown until the remaining events are processed.");
+        } else if service.memory(model).is_none() {
             ui.label("Loading objectives and notes…");
         }
     } else {
@@ -537,6 +621,9 @@ pub fn show(
                 state.plan_error = None;
                 state.plan_expired = false;
             }
+            if state.saving_report {
+                state.report.clear();
+            }
             if state.saving_editor {
                 state.editor = None;
             }
@@ -547,6 +634,7 @@ pub fn show(
                 state.offer_receipt = saved_offer;
             }
         }
+        state.saving_report = false;
         state.saving_editor = false;
         state.saving_note = false;
     }
@@ -593,6 +681,13 @@ pub fn show(
     .inner
 }
 
+#[cfg(debug_assertions)]
+pub(crate) fn show_review(ui: &mut Ui, state: &mut ObjectiveUi, memory: &Memory, model: &Model) {
+    let input = crate::objectives::plan::fixture_input(memory, 1, model, true);
+    // No service or submission path in this read-only presentation.
+    let _ = show_memory(ui, state, memory, Some(input), false);
+}
+
 fn show_memory(
     ui: &mut Ui,
     state: &mut ObjectiveUi,
@@ -617,43 +712,55 @@ fn show_memory(
     state.selected = initial
         .or(memory.active)
         .or_else(|| memory.objectives.first().map(|objective| objective.id));
-    if let Some(active) = memory.active.and_then(|id| memory.objective(id)) {
-        if ui
-            .link(format!("Active objective — {}", active.draft.title))
-            .clicked()
-        {
-            state.selected = Some(active.id);
-            state.editor = None;
-        }
-    } else {
-        ui.label("No active objective selected.");
+    // Switching the selected objective would discard its pending edit or manual total.
+    let pending_total = !state.report.trim().is_empty();
+    if pending_total {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Record or clear the progress entry before switching objectives.");
+            if ui.small_button("Clear progress entry").clicked() {
+                state.report.clear();
+            }
+        });
     }
-    ui.horizontal_wrapped(|ui| {
-        if editable && ui.button("New objective").clicked() {
-            state.editor = Some(Editor::new(None, Draft::default()));
+    ui.add_enabled_ui(state.editor.is_none() && state.report.trim().is_empty(), |ui| {
+        if let Some(active) = memory.active.and_then(|id| memory.objective(id)) {
+            if ui
+                .link(format!("Active objective — {}", active.draft.title))
+                .clicked()
+            {
+                state.selected = Some(active.id);
+                state.editor = None;
+            }
+        } else {
+            ui.label("No active objective selected.");
         }
-        if !memory.objectives.is_empty() {
-            ui.label("View objective");
-            let selected = state.selected.and_then(|id| memory.objective(id));
-            egui::ComboBox::from_id_salt("saved_objectives")
-                .selected_text(selected.map_or("Choose an objective", |objective| {
-                    objective.draft.title.as_str()
-                }))
-                .show_ui(ui, |ui| {
-                    for objective in &memory.objectives {
-                        let status = if Some(objective.id) == memory.active {
-                            "Active"
-                        } else {
-                            objective.status.label()
-                        };
-                        ui.selectable_value(
-                            &mut state.selected,
-                            Some(objective.id),
-                            format!("{} · {status}", objective.draft.title),
-                        );
-                    }
-                });
-        }
+        ui.horizontal_wrapped(|ui| {
+            if editable && ui.button("New objective").clicked() {
+                state.editor = Some(Editor::describe());
+            }
+            if !memory.objectives.is_empty() {
+                ui.label("View objective");
+                let selected = state.selected.and_then(|id| memory.objective(id));
+                egui::ComboBox::from_id_salt("saved_objectives")
+                    .selected_text(selected.map_or("Choose an objective", |objective| {
+                        objective.draft.title.as_str()
+                    }))
+                    .show_ui(ui, |ui| {
+                        for objective in &memory.objectives {
+                            let status = if Some(objective.id) == memory.active {
+                                "Active"
+                            } else {
+                                objective.status.label()
+                            };
+                            ui.selectable_value(
+                                &mut state.selected,
+                                Some(objective.id),
+                                format!("{} · {status}", objective.draft.title),
+                            );
+                        }
+                    });
+            }
+        });
     });
     if state.selected != initial {
         state.report.clear();
@@ -734,20 +841,12 @@ fn show_objective(
         input.assess(Selection::Selected(id))
     });
     let mut command = None;
-    let mission_view = memory.mission_view(id);
-    let has_current_mission = memory.has_current_mission(id);
-    let current_mission = mission_view.as_ref().filter(|_| has_current_mission);
-    let generated = if let Some(input) = plan_input.filter(|_| active && !has_current_mission) {
-        let key = input.display_revision(id);
-        if state.recommendation.as_ref().is_none_or(|(previous, _)| previous != &key) {
-            let proposal = input.generate(id).ok().filter(|p| p.mission.is_some()).map(std::sync::Arc::new);
-            state.recommendation = Some((key, proposal));
-        }
-        state.recommendation.as_ref().and_then(|(_, proposal)| proposal.clone())
-    } else {
-        state.recommendation = None;
-        None
-    };
+    let mission_view = memory.current_mission(id);
+    let has_current_mission = mission_view.is_some();
+    let current_mission = mission_view.as_ref();
+    let reveal = state.reveal_evidence.take() == Some(id);
+    let generated = plan_input.filter(|_| active && !has_current_mission)
+        .and_then(|input| input.recommendation(id));
     let summary = |ui: &mut Ui| {
         use crate::theme::display;
         ui.label(egui::RichText::new(&objective.draft.title).font(display(30.0)));
@@ -777,7 +876,15 @@ fn show_objective(
     };
     let mut next = |ui: &mut Ui| {
         ui.label(egui::RichText::new("Next action").color(crate::theme::pal::accent()).strong());
+            if active && let Some(sale) = memory.pending_sale(id) { ui.label(sale); }
+            if generated.is_some() && let Some(change) = plan_input.and_then(|p| p.proposal_change(id)) {
+                widgets::footnote(ui, change);
+            }
             if let Some(view) = current_mission {
+                if let Some(leg)=&view.leg {
+                    ui.strong(format!("Next stop / {}",leg.target()));
+                }
+                widgets::footnote(ui,&view.journal_summary());
                 super::response::recommendation(ui, &Recommendation {
                     title: view.status.clone(), text: view.action.clone().unwrap_or_default(),
                 });
@@ -828,6 +935,9 @@ fn show_objective(
                         let opportunities = mission.ranked_opportunities();
                         if let Some(opportunity) = opportunities.first() {
                             show_opportunity(ui, opportunity);
+                            if crate::objectives::goal::researches_income(&objective.draft) {
+                                widgets::footnote(ui, &mission.comparison_line(opportunity));
+                            }
                             if let Some(advice) = mission.strategic_advice() {
                                 if advice.rationale() != opportunity.outcome {
                                     widgets::footnote(ui, advice.rationale());
@@ -865,6 +975,7 @@ fn show_objective(
                 }
             }
             if editable && objective.status == Status::Running
+                && objective.draft.fitting.is_none()
                 && matches!(objective.draft.criterion, Criterion::Manual(_))
                 && matches!(assessment, AssessmentResult::Assessed(_))
             {
@@ -873,7 +984,10 @@ fn show_objective(
                     ui.add(egui::TextEdit::singleline(&mut state.report).char_limit(26).desired_width(110.0));
                     let value = whole_number(&state.report);
                     let click = ui.add_enabled(value.is_some(), egui::Button::new("Record progress")).clicked();
-                    value.filter(|_| click).map(|value| Command::Report(id, value))
+                    value.filter(|_| click).map(|value| {
+                        state.saving_report = true;
+                        Command::Report(id, value)
+                    })
                 }).inner;
             }
     };
@@ -891,10 +1005,10 @@ fn show_objective(
     };
     if ui.available_width() >= 860.0 {
         widgets::card(ui, "", |ui| widgets::split(ui, 0.58, 275.0, summary, recommendation));
-        mission_timeline(ui, objective, mission_view.as_ref(), has_current_mission, editable, &mut checklist_command);
+        mission_timeline(ui, objective, current_mission, reveal, editable, &mut checklist_command);
     } else {
         widgets::card(ui, "", summary);
-        mission_timeline(ui, objective, mission_view.as_ref(), has_current_mission, editable, &mut checklist_command);
+        mission_timeline(ui, objective, current_mission, reveal, editable, &mut checklist_command);
         ui.add_space(12.0);
         recommendation(ui);
     }
@@ -933,7 +1047,12 @@ fn show_objective(
     }
     ui.add_space(12.0);
     egui::CollapsingHeader::new("Objective details").id_salt("Progress").default_open(mission_view.is_none()).show(ui, |ui| {
-        ui.strong(objective.draft.criterion.summary());
+        if objective.draft.fitting.is_some() {
+            ui.strong(format!("{} of {} fitting checks verified",objective.draft.steps.iter().filter(|s|s.done).count(),objective.draft.steps.len()));
+        }else{ui.strong(objective.draft.criterion.summary());}
+        if active && let Some(report) = plan_input.and_then(|input| input.engineering(&objective.draft)) {
+            ui.label(report);
+        }
         if !objective.draft.constraints.trim().is_empty() {
             ui.strong("Conditions");
             ui.label(&objective.draft.constraints);
@@ -965,7 +1084,8 @@ fn show_objective(
             "Progress evidence"
         };
         widgets::evidence_details(ui, evidence_title, |ui| {
-            ui.label(objective.draft.criterion.measurement());
+            if objective.draft.fitting.is_some(){ui.label("Refresh Outfitting on the intended ship to verify changes.");}
+            else {ui.label(objective.draft.criterion.measurement());}
             if let Some(refresh) = refresh {
                 ui.label(refresh);
             }
@@ -988,7 +1108,16 @@ fn show_objective(
     }
     let mut history = memory.earlier_missions(id).peekable();
     if history.peek().is_some() {
-        ui.collapsing("Earlier missions", |ui| {
+        let show_history = reveal && !has_current_mission;
+        if show_history { ui.scroll_to_cursor(Some(egui::Align::TOP)); }
+        egui::CollapsingHeader::new("Mission history and receipts")
+            .id_salt(("mission-history", id)).open(show_history.then_some(true)).show(ui, |ui| {
+            if let Some(view) = memory.mission_view(id).filter(|v| v.historical) {
+                super::response::timeline(ui, &view.timeline);
+                if !view.reward_rows.is_empty() {
+                    super::response::table(ui, &project::rewards(&view.reward_rows));
+                }
+            }
             for mission in history {
                 for line in mission {
                     ui.label(line);
@@ -1018,11 +1147,28 @@ fn show_objective(
                     if !opportunity.requires.is_empty() {
                         widgets::footnote(ui, &opportunity.requires);
                     }
-                    if !opportunity.evidence.is_empty() {
-                        widgets::footnote(ui, &opportunity.evidence);
-                    }
+                    widgets::footnote(ui, &mission.comparison_line(opportunity));
+                    ui.push_id(&opportunity.id, |ui| {
+                        if !opportunity.evidence.is_empty() {
+                            ui.collapsing("Source evidence", |ui| widgets::footnote(ui, &opportunity.evidence));
+                        }
+                        if editable && memory.mission_available()
+                            && let Some(input) = plan_input
+                            && let Some(choice) = input.mission_choices(proposal).into_iter()
+                                .find(|choice| choice.opportunity_id() == opportunity.id)
+                            && widgets::button(ui, "Preview this mission").clicked()
+                        {
+                            state.reveal_preview = true;
+                            state.mission_preview = Some((id, choice));
+                            state.plan_expired = false;
+                        }
+                    });
                 }
             });
+        }
+        let mut shown = std::collections::HashSet::new();
+        for reason in mission.exclusions.iter().filter(|s| shown.insert(s.as_str())).take(5) {
+            widgets::footnote(ui, reason);
         }
         let options = mission.options();
         if !options.is_empty() {
@@ -1048,8 +1194,16 @@ fn show_objective(
                 ui.label("Mission evidence changed. Preview the current choice again.");
             }
             if let Some((_, choice)) = &state.mission_preview {
+                if std::mem::take(&mut state.reveal_preview) {
+                    ui.scroll_to_cursor(Some(egui::Align::Min));
+                }
                 let accept = widgets::card(ui, "Mission preview", |ui| {
                     ui.strong(choice.destination());
+                    ui.label(choice.label());
+                    if let Some(offer) = opportunities.iter().find(|o| o.id == choice.opportunity_id()) {
+                        ui.label(&offer.requires);
+                        widgets::footnote(ui, &mission.comparison_line(offer));
+                    }
                     for step in choice.preview_steps() {
                         ui.label(step);
                     }
@@ -1069,16 +1223,17 @@ fn show_objective(
                     state.mission_preview = None;
                 }
             } else if let Some((first, more)) = choices.split_first() {
+                ui.label(format!("{} / {}", first.label(), first.destination()));
                 let label = if matches!(mission.executive_decision(),
                     Some(crate::objectives::executive::Decision::Conditional { .. } | crate::objectives::executive::Decision::Insufficient(_)))
                 {
-                    ui.label(first.destination());
                     "Preview native mission"
                 } else {
                     "Preview plan"
                 };
                 if widgets::primary_button(ui, label).clicked() {
-                    state.mission_preview = Some((id, first.clone()));
+                    state.reveal_preview = true;
+                            state.mission_preview = Some((id, first.clone()));
                     state.plan_expired = false;
                 }
                 if !more.is_empty() {
@@ -1087,7 +1242,8 @@ fn show_objective(
                             ui.push_id(position, |ui| {
                                 let label = format!("{} / {}", choice.label(), choice.destination());
                                 if widgets::button(ui, &label).clicked() {
-                                    state.mission_preview = Some((id, choice.clone()));
+                                    state.reveal_preview = true;
+                            state.mission_preview = Some((id, choice.clone()));
                                     state.plan_expired = false;
                                 }
                             });
@@ -1170,7 +1326,7 @@ fn show_objective(
 
 fn mission_timeline(
     ui: &mut Ui, objective: &Objective, mission: Option<&crate::objectives::mission::MissionView>,
-    current: bool, editable: bool, checklist_command: &mut Option<Command>,
+    reveal: bool, editable: bool, checklist_command: &mut Option<Command>,
 ) {
     if mission.is_none() && objective.draft.steps.is_empty() {
         return;
@@ -1178,18 +1334,21 @@ fn mission_timeline(
     ui.add_space(12.0);
     widgets::card(ui, if mission.is_some() { "Mission progress" } else { "Checklist" }, |ui| {
         if let Some(view) = mission {
-            if !current {
-                widgets::footnote(ui, &view.status);
-            }
             if let Some(summary) = &view.collection {
                 ui.label(summary);
             }
             super::response::timeline(ui, &view.timeline);
             ui.add_space(8.0);
-            widgets::evidence_details(ui, "Activities and evidence", |ui| {
-                for line in &view.progress {
-                    ui.label(line);
-                }
+            if reveal { ui.scroll_to_cursor(Some(egui::Align::TOP)); }
+            ui.push_id(("mission-evidence", objective.id), |ui| {
+                widgets::evidence_details_open(ui, "Activities and evidence", reveal, |ui| {
+                    if view.progress.is_empty() {
+                        ui.label("No journal evidence recorded for this mission yet.");
+                    }
+                    for line in &view.progress {
+                        ui.label(line);
+                    }
+                });
             });
         }
         if !objective.draft.steps.is_empty() {
@@ -1218,7 +1377,7 @@ fn show_opportunity(ui: &mut Ui, opportunity: &crate::objectives::opportunities:
 }
 
 fn copy_destination(ui: &mut Ui, system: &str) {
-    if ui.add_enabled_ui(!crate::launch::isolated(), |ui| {
+    if ui.add_enabled_ui(!crate::launch::local_only(), |ui| {
         widgets::icon_button(ui, egui_phosphor::regular::COPY, "Copy destination system")
     }).inner.clicked() {
         ui.ctx().copy_text(system.to_owned());
@@ -1226,6 +1385,7 @@ fn copy_destination(ui: &mut Ui, system: &str) {
 }
 
 fn show_checklist(ui: &mut Ui, objective: &Objective, editable: bool) -> Option<Command> {
+    if let Some(order)=&objective.draft.fitting {ui.collapsing("Approved loadout and materials",|ui|ui.label(order.requirements()));}
     let current = (objective.status == Status::Running)
         .then(|| objective.draft.steps.iter().position(|step| !step.done)).flatten();
     for (index, step) in objective.draft.steps.iter().enumerate() {
@@ -1238,8 +1398,8 @@ fn show_checklist(ui: &mut Ui, objective: &Objective, editable: bool) -> Option<
         if ui
             .push_id(index, |ui| {
                 ui.horizontal_top(|ui| {
-                    let response = ui.add_enabled(editable, egui::Checkbox::new(&mut done, label));
-                    let status = if step.done { "Commander confirmed" }
+                    let response = ui.add_enabled(editable && objective.draft.fitting.is_none(), egui::Checkbox::new(&mut done, label));
+                    let status = if step.done && objective.draft.fitting.is_some() {"Journal verified"} else if step.done { "Commander confirmed" }
                         else if current == Some(index) { "Current" } else { "Pending" };
                     widgets::footnote(ui, status);
                     response
@@ -1369,7 +1529,7 @@ fn render_plan(ui: &mut Ui, plan: &PlanProposal) {
     });
 }
 
-fn fact_label(fact: Fact) -> &'static str {
+pub(super) fn fact_label(fact: Fact) -> &'static str {
     match fact {
         Fact::Baseline => "Progress evidence available",
         Fact::SavedConditions => "Saved conditions verified",
@@ -1379,8 +1539,15 @@ fn fact_label(fact: Fact) -> &'static str {
 }
 
 fn draft_details(ui: &mut Ui, draft: &Draft) {
-    ui.label(draft.criterion.summary());
-    ui.label(draft.criterion.measurement());
+    if let Some(order)=&draft.fitting {
+        ui.label("Progress requires later ship, equipment and loadout evidence from the journal.");
+        ui.collapsing("Required equipment and engineering",|ui|{
+            egui::ScrollArea::vertical().max_height(160.).show(ui,|ui|ui.label(order.requirements()));
+        });
+    } else {
+        ui.label(draft.criterion.summary());
+        ui.label(draft.criterion.measurement());
+    }
     if !draft.description.trim().is_empty() {
         ui.strong("Purpose");
         ui.label(&draft.description);
@@ -1568,12 +1735,90 @@ fn confirmation(ui: &mut Ui, pending: &mut Option<Confirm>, action: Confirm, lab
     .inner
 }
 
+pub(crate) enum PlanAction {
+    Fleet,
+    Modify,
+    Replace,
+    Keep,
+    Decide(bool),
+}
+
+pub(crate) fn pending_review(
+    ui: &mut Ui,
+    plan: &crate::objectives::PendingPlan,
+    alternative: Option<&crate::objectives::PendingPlan>,
+    ready: bool,
+    model: &nexus_model::Model,
+) -> Option<PlanAction> {
+    let mut action = None;
+    egui::CollapsingHeader::new(format!("Pending proposal  /  {}", plan.offer.draft.title))
+        .id_salt(("pending-ask-plan", model.source_generation(), model.active_generation()))
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt("pending-plan-details")
+                .max_height((ui.available_height()*0.4).max(120.)).show(ui, |ui| {
+                    if !plan.explanation.is_empty() {ui.label(&plan.explanation);}
+                    let current = plan.current(model);
+                    if !current {ui.label("Commander evidence changed. Request a fresh comparison before accepting.");}
+                    if current && plan.offer.draft.fitting.is_some() && ui.button("Review shopping list in Fleet").clicked() {
+                        action = Some(PlanAction::Fleet);
+                    }
+                    if ui.button("Modify plan in Ask").clicked() {action = Some(PlanAction::Modify);}
+                    if let Some(next) = alternative {
+                        ui.strong(format!("Alternative / {}", next.offer.draft.title));
+                        ui.label(&next.explanation);
+                        draft_details(ui, &next.offer.draft);
+                        let applicable = next.current(model);
+                        if !applicable {
+                            ui.label("The alternative uses older commander evidence. Compare again before replacing the proposal.");
+                        }
+                        if ui.add_enabled(ready && applicable,egui::Button::new("Replace pending proposal")).clicked() {action = Some(PlanAction::Replace);}
+                        if ui.button("Keep original").clicked() {action = Some(PlanAction::Keep);}
+                    }
+                    if plan.trip.is_some() {
+                        ui.label("Refresh income research and preview the trip again before accepting.");
+                        if ui.add_enabled(ready, egui::Button::new("Cancel pending mission")).clicked() {
+                            action = Some(PlanAction::Decide(false));
+                        }
+                    } else if let Some(choice) = offer_controls(ui,&plan.offer,ready,plan.native,current) {
+                        action = Some(PlanAction::Decide(choice));
+                    }
+                });
+        });
+    action
+}
+
+#[cfg(test)]
 pub fn confirm_offer(ui: &mut Ui, offer: &ObjectiveOffer, ready: bool, from_commander: bool) -> Option<bool> {
+    offer_controls(ui, offer, ready, from_commander, true)
+}
+
+fn offer_controls(ui: &mut Ui, offer: &ObjectiveOffer, ready: bool, from_commander: bool, current: bool) -> Option<bool> {
     widgets::card(ui, "Review Ask’s proposed objective", |ui| {
         ui.heading(&offer.draft.title);
-        draft_details(ui, &offer.draft);
+        if offer.draft.fitting.is_some() {
+            let height = (ui.available_height() * 0.29).clamp(80., 230.);
+            egui::ScrollArea::vertical()
+                .id_salt((
+                    "ask-fitting-review",
+                    &offer.draft.title,
+                    &offer.draft.constraints,
+                ))
+                .max_height(height)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.label(&offer.draft.description);
+                    ui.label(&offer.draft.constraints);
+                    ui.collapsing("Required equipment and engineering", |ui| {
+                        if let Some(order) = &offer.draft.fitting {
+                            ui.label(order.requirements());
+                        }
+                    });
+                });
+        } else {
+            draft_details(ui, &offer.draft);
+        }
         if from_commander {
-            ui.label("Set this as your active income objective.");
+            ui.label("Save this objective and make it active. Mission acceptance is separate.");
         } else {
             ui.label("Accepting saves a running objective on this computer. To make it Ask’s focus, select Set active in Objectives.");
             ui.label("Rejecting records your decision on this computer.");
@@ -1585,7 +1830,7 @@ pub fn confirm_offer(ui: &mut Ui, offer: &ObjectiveOffer, ready: bool, from_comm
             ui.horizontal_wrapped(|ui| {
                 let accept = if from_commander { "Save and set active" } else { "Accept and save locally" };
                 let reject = if from_commander { "Cancel" } else { "Reject proposal" };
-                if widgets::primary_button(ui, accept).clicked() {
+                if ui.add_enabled_ui(current, |ui| widgets::primary_button(ui, accept).clicked()).inner {
                     Some(true)
                 } else if widgets::button(ui, reject).clicked() {
                     Some(false)
@@ -1672,6 +1917,157 @@ mod tests {
     }
 
     #[test]
+    fn preview_reveals_selected_mission_and_close_without_accepting() {
+        let (model, mut memory) = crate::objectives::plan::mapping_fixture();
+        memory.enable_fixture_missions();
+        let input=fixture_input(&memory,1,&model,true);
+        let mut service=crate::objectives::plan::Recommendations::default();
+        service.refresh(input,1);
+        let input=input.with_recommendations(&service);
+        let proposal=input.recommendation(1).unwrap();
+        let choice=input.mission_choices(&proposal).into_iter().next().unwrap().clone();
+        for width in [620.,940.] {
+            let mut state=ObjectiveUi::default();
+            state.preview_candidate(1,choice.clone());
+            let mut screen=crate::interaction::Screen::new(width,610.);
+            let mut draw=|ui:&mut Ui| {
+                egui::ScrollArea::vertical().show(ui,|ui|{
+                    ui.add_space(1100.);
+                    assert!(show_memory(ui,&mut state,&memory,Some(input),true).is_none());
+                });
+            };
+            for _ in 0..30 {screen.frame(vec![],&mut draw);}
+            screen.rect("Mission preview");
+            screen.rect("Accept mission");
+            screen.click("Close preview",&mut draw);
+            assert!(state.mission_preview.is_none());
+        }
+    }
+
+    #[test]
+    fn fixed_dashboard_editor_and_recommendation() {
+        let (model, memory) = crate::objectives::plan::mapping_fixture();
+        let mut state = ObjectiveUi::default();
+        let mut screen = crate::interaction::Screen::new(1280., 2000.);
+        let input = fixture_input(&memory, 1, &model, true);
+        let mut service = crate::objectives::plan::Recommendations::default();
+        service.refresh(input, 1);
+        let first = input.with_recommendations(&service).recommendation(1).unwrap();
+        assert!(ObjectiveUi::proposal_guidance(&first).is_some());
+        service.refresh(input, 1);
+        assert!(std::sync::Arc::ptr_eq(&first, &input.with_recommendations(&service).recommendation(1).unwrap()));
+        let newer = fixture_input(&memory, 2, &model, true);
+        assert!(newer.with_recommendations(&service).recommendation(1).is_none());
+        service.refresh(newer, 1);
+        let fresh = newer.with_recommendations(&service).recommendation(1).unwrap();
+        assert!(!std::sync::Arc::ptr_eq(&first, &fresh));
+        let choices = newer.mission_choices(&fresh);
+        for c in choices {
+            let key = c.opportunity_id();
+            let chosen = fresh.unique_choice(&model.active().unwrap().location.system, &key).unwrap();
+            assert_eq!(chosen, c);
+            state.preview_candidate(1, chosen);
+            assert_eq!(state.mission_preview.as_ref().unwrap().1, c);
+        }
+        assert!(fresh.unique_choice("Alpha", "stale").is_none());
+        screen.settle(|ui| { show_memory(ui,&mut state,&memory,Some(newer),true); });
+        state.dashboard_entry(true);
+        assert!(state.editor.as_ref().unwrap().goal_text.is_some());
+        state.dashboard_entry(false);
+        assert!(state.editor.is_some());
+    }
+
+    #[test]
+    fn review_opens_mission_and_scope_change_retains_only_display_choice() {
+        let mut state = ObjectiveUi::default();
+        state.show_active_conversation();
+        assert!(state.narrow_conversation);
+        state.select_for_review(9);
+        assert!(!state.narrow_conversation);
+        assert_eq!(state.selected, Some(9));
+        state.narrow_conversation = true;
+        state.conversation_hidden = true;
+        state.note = Some(Note { id: 1, kind: NoteKind::Preference,
+            text: "Private draft".into(), share_with_ask: false });
+        assert!(state.has_draft());
+        state.retire_scope();
+        assert!(state.conversation_hidden && !state.narrow_conversation);
+        assert!(state.selected.is_none() && !state.has_draft());
+    }
+
+    #[test]
+    fn fitting_review_scroll_keeps_choices_and_chat_reachable() {
+        let offer = ObjectiveOffer {
+            draft: crate::refit::fixture_order().0,
+        };
+        for (w, h, scale) in [
+            (1280., 720., 1.),
+            (1536., 816., 1.25),
+            (1920., 1080., 1.5),
+            (960., 720., 1.5),
+        ] {
+            let mut screen = crate::interaction::Screen::new(w / scale, h / scale);
+            screen.ctx.set_pixels_per_point(scale);
+            let mut result = None;
+            let mut draw = |ui: &mut Ui| {
+                if let Some(choice) = confirm_offer(ui, &offer, true, true) {
+                    result = Some(choice);
+                }
+                ui.label("Conversation below");
+            };
+            screen.settle(&mut draw);
+            screen.whole("Save and set active");
+            screen.whole("Cancel");
+            let edge = screen.rect("Conversation below").bottom();
+            assert!(edge < h / scale * 0.75, "{w} {h} {scale} {edge}");
+            screen.click("Cancel", &mut draw);
+            assert_eq!(result, Some(false));
+        }
+    }
+
+    #[test]
+    fn navigation_evidence_preserves_unsaved_progress_and_reveals_current_records() {
+        let (model, mut memory) = crate::objectives::plan::mapping_fixture();
+        crate::objectives::populate_mission_fixture(&mut memory, false);
+        let id = memory.active.unwrap();
+        let mut state = ObjectiveUi { report: "120".into(), selected: Some(42), ..Default::default() };
+        state.dashboard_entry(false);
+        assert!(!state.review_evidence(id));
+        assert_eq!(state.selected, Some(42));
+        assert_eq!(state.report, "120");
+        state.report.clear();
+        assert!(state.review_evidence(id));
+        let mut screen = crate::interaction::Screen::new(1300., 3600.);
+        let mut draw = |ui: &mut Ui| {
+            show_memory(ui, &mut state, &memory, Some(fixture_input(&memory, 1, &model, true)), true);
+        };
+        for _ in 0..4 { screen.settle(&mut draw); }
+        for line in &memory.current_mission(id).unwrap().progress { screen.rect(line); }
+        assert!(state.reveal_evidence.is_none());
+        assert_eq!(state.selected, Some(id));
+    }
+
+    #[test]
+    fn fixed_dashboard_mission_evidence() {
+        let (model, mut memory) = crate::objectives::plan::mapping_fixture();
+        crate::objectives::populate_mission_fixture(&mut memory, false);
+        let view = memory.mission_view(memory.active.unwrap()).unwrap();
+        let mut state = ObjectiveUi::default();
+        let mut screen = crate::interaction::Screen::new(1300., 3600.);
+        let mut draw = |ui: &mut Ui| {
+            show_memory(ui, &mut state, &memory, Some(fixture_input(&memory, 1, &model, true)), true);
+        };
+        screen.settle(&mut draw);
+        screen.click("Activities and evidence", &mut draw);
+        for _ in 0..3 { screen.settle(&mut draw); }
+        for step in &view.timeline {
+            screen.rect(&step.title);
+            for line in &step.evidence { screen.rect(line); }
+        }
+        for line in &view.progress { screen.rect(line); }
+    }
+
+    #[test]
     fn core03d_objective_scroll_position_survives_committed_update() {
         let ctx = context();
         let (model, mut memory) = crate::objectives::plan::mapping_fixture();
@@ -1699,6 +2095,25 @@ mod tests {
                 }
             });
         }
+    }
+
+    #[test]
+    fn core_regression_01_dashboard_creation_reviews_balance_before_save() {
+        let mut state = ObjectiveUi::default();
+        state.dashboard_entry(true);
+        let editor = state.editor.as_mut().unwrap();
+        *editor.goal_text.as_mut().unwrap() =
+            "Make as much money as possible in this area. I want 7 billion".into();
+        let ctx = context();
+        let entry = render(&ctx, frame(), |ui| assert!(editor.show(ui, None, true).is_none()));
+        let _ = render(&ctx, click(entry, "Review draft"), |ui| {
+            assert!(editor.show(ui, None, true).is_none());
+        });
+        let Command::CreateActive(draft) = editor.command(true).unwrap() else { panic!() };
+        assert_eq!(draft.criterion, Criterion::CreditBalance(7_000_000_000));
+        assert!(crate::objectives::goal::researches_income(&draft));
+        let manual = Draft { title: draft.title.clone(), criterion: Criterion::Manual(7_000_000_000), ..draft };
+        assert!(!crate::objectives::goal::researches_income(&manual));
     }
 
     #[test]
@@ -1932,6 +2347,40 @@ mod tests {
     }
 
     #[test]
+    fn metric_menu_switches_examples_validates_and_saves_without_activation() {
+        let mut screen=crate::interaction::Screen::new(720.,900.);
+        for metric in Metric::ALL {
+            let mut editor=Editor::new(None,Draft{title:"Local goal".into(),..Default::default()});
+            editor.metric=if metric==Metric::Manual {Metric::Credit} else {Metric::Manual};
+            editor.target="999".into();
+            let before=editor.metric.label();
+            let mut result=None;
+            let mut draw=|ui:&mut Ui| {
+                if let Some(cmd)=editor.show(ui,None,true){result=Some(cmd);}
+            };
+            screen.settle(&mut draw);
+            screen.click(before,&mut draw);
+            screen.click(metric.label(),&mut draw);
+            screen.rect(metric.example());
+            screen.rect(metric.criterion(1).measurement());
+            if metric!=Metric::Income {
+                screen.rect(metric.target_label());
+                screen.click("Save objective",&mut draw);
+                assert!(result.is_none() && editor.target.is_empty() && editor.error.is_some());
+                editor.target=if metric==Metric::Travel {"Colonia"} else {"12"}.into();
+            }
+            let mut draw=|ui:&mut Ui| {
+                if let Some(cmd)=editor.show(ui,None,true){result=Some(cmd);}
+            };
+            screen.settle(&mut draw);
+            screen.click("Save objective",&mut draw);
+            let Some(Command::Create(draft))=result else {panic!("plain save should never activate")};
+            let expected=if metric==Metric::Travel {Criterion::Destination("Colonia".into())} else {metric.criterion(12)};
+            assert_eq!(draft.criterion,expected);
+        }
+    }
+
+    #[test]
     fn objective_editor_supports_all_five_measurements_and_exact_grouped_input() {
         for (metric, target, expected) in [
             (
@@ -1998,6 +2447,58 @@ mod tests {
     }
 
     #[test]
+    fn checklist_validation_recovery_and_milestone_selection() {
+        let mut screen = crate::interaction::Screen::new(720., 900.);
+        screen.ctx.all_styles_mut(|style| style.animation_time = 0.);
+        let mut editor = Editor::new(None, Draft { title: "Review".into(), ..Draft::default() });
+        editor.target = "2".into();
+        let mut commands = Vec::new();
+        let mut draw = |ui: &mut Ui| {
+            if let Some(command) = editor.show(ui, None, true) {
+                commands.push(command);
+            }
+        };
+        screen.settle(&mut draw);
+        screen.click("Checklist (optional)", &mut draw);
+        screen.rect("New tasks start unfinished");
+        screen.rect("Check off tasks from the objective details.");
+        screen.click("Add checklist task", &mut draw);
+        screen.whole("Task 1");
+        screen.click("Save objective", &mut draw);
+        screen.rect("Enter a name for checklist task 1 or remove it.");
+        screen.click("Remove", &mut draw);
+        assert!(screen.find("Task 1").is_none());
+        screen.click("Add checklist task", &mut draw);
+        // The text editor counts characters but the persisted title has a byte limit.
+        screen.frame(vec![egui::Event::Text("é".repeat(MAX_TITLE / 2 + 1))], &mut draw);
+        screen.settle(&mut draw);
+        screen.click("Save objective", &mut draw);
+        screen.rect("Shorten the name of checklist task 1.");
+        screen.click("Remove", &mut draw);
+        screen.click("Add checklist task", &mut draw);
+        screen.frame(vec![egui::Event::Text("Inspect outfitting".into())], &mut draw);
+        screen.settle(&mut draw);
+        screen.whole("Inspect outfitting");
+        let combo = screen.text.iter().find(|t| t.0 == "Task").unwrap().1;
+        screen.click_at(combo.center(), &mut draw);
+        let milestone = screen.text.iter().find(|t| t.0 == "Milestone").unwrap().1;
+        screen.click_at(milestone.center(), &mut draw);
+        let selected = screen.text.iter().find(|t| t.0 == "Milestone").unwrap().1;
+        screen.click_at(selected.center(), &mut draw);
+        let task = screen.text.iter().find(|t| t.0 == "Task").unwrap().1;
+        screen.click_at(task.center(), &mut draw);
+        assert!(screen.text.iter().any(|t| t.0 == "Task"));
+        assert!(!screen.text.iter().any(|t| t.0 == "Milestone"));
+        screen.click_at(combo.center(), &mut draw);
+        let milestone = screen.text.iter().find(|t| t.0 == "Milestone").unwrap().1;
+        screen.click_at(milestone.center(), &mut draw);
+        screen.click("Save objective", &mut draw);
+        assert_eq!(commands.len(), 1);
+        let Command::Create(saved) = commands.pop().unwrap() else { panic!("unexpected activation") };
+        assert_eq!(saved.steps, [Step { text: "Inspect outfitting".into(), milestone: true, done: false }]);
+    }
+
+    #[test]
     fn objective_editor_accessible_save_and_activate_and_default_checklist_task() {
         let ctx = context();
         let mut editor = Editor::new(
@@ -2014,7 +2515,7 @@ mod tests {
         let expanded = render(&ctx, click(first, "Checklist (optional)"), |ui| {
             assert!(editor.show(ui, None, true).is_none());
         });
-        let added = render(&ctx, click(expanded, "Add checklist task"), |ui| {
+        let _ = render(&ctx, click(expanded, "Add checklist task"), |ui| {
             assert!(editor.show(ui, None, true).is_none());
         });
         assert_eq!(
@@ -2025,14 +2526,22 @@ mod tests {
                 done: false
             }]
         );
-        editor.draft.steps[0].text = "Check instruments".into();
+        let mut typing = frame();
+        typing.events.push(egui::Event::Text("Check instruments".into()));
+        let typed = render(&ctx, typing, |ui| {
+            assert!(editor.show(ui, None, true).is_none());
+        });
+        assert_eq!(editor.draft.steps[0].text, "Check instruments");
         let mut command = None;
-        let _ = render(&ctx, click(added, "Save and make active"), |ui| {
+        let _ = render(&ctx, click(typed, "Save and make active"), |ui| {
             command = editor.show(ui, None, true);
         });
         assert!(
-            matches!(command, Some(Command::CreateActive(draft)) if draft.steps == editor.draft.steps)
+            matches!(&command, Some(Command::CreateActive(draft)) if draft.steps == editor.draft.steps)
         );
+        let saved = crate::objectives::reopen_checklist(command.unwrap());
+        assert_eq!(saved.steps, editor.draft.steps);
+        assert_eq!(saved.title, "My goal");
     }
 
     #[test]
@@ -2068,6 +2577,42 @@ mod tests {
         let _ = render(&ctx, click(clicked, "Check instruments"), |ui| {
             assert!(show_checklist(ui, &objective, false).is_none())
         });
+    }
+
+    #[test]
+    fn proposal_continuity_expand_edit_and_return() {
+        let model = crate::assistant::type11_model();
+        let mut assistant = crate::assistant::AssistantService::default();
+        assistant.sync_scope(&crate::settings::AiSettings::default(), &model);
+        let mut draft = Draft::default();
+        draft.title = "Workshop order".into();
+        assistant.stage_native(Some(draft), &model);
+        let plan = assistant.objective_offer.as_deref().unwrap();
+        let mut screen = crate::interaction::Screen::new(950., 720.);
+        let mut edit = false;
+        let mut draw = |ui: &mut Ui| {
+            if matches!(
+                pending_review(ui, plan, None, true, &model),
+                Some(PlanAction::Modify)
+            ) {
+                edit = true;
+            }
+        };
+        screen.settle(&mut draw);
+        assert!(!screen.labels().contains(&"Modify plan in Ask"));
+        screen.click("Pending proposal  /  Workshop order", &mut draw);
+        screen.settle(&mut draw);
+        screen.click("Modify plan in Ask", &mut draw);
+        screen.frame(vec![], |ui| {
+            ui.label("Other workspace");
+        });
+        screen.settle(&mut draw);
+        assert!(edit);
+        assert!(
+            screen
+                .labels()
+                .contains(&"Pending proposal  /  Workshop order")
+        );
     }
 
     #[test]

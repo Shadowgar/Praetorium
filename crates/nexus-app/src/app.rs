@@ -12,6 +12,12 @@ use nexus_model::{Alert, Model, Priority};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+#[path = "shell/mod.rs"]
+pub(crate) mod shell;
+use shell::shell_capacity;
+mod startup;
+pub use startup::Startup;
+
 struct Toast {
     alert: Alert,
     born: Instant,
@@ -70,13 +76,18 @@ pub struct NexusApp {
     appearance: crate::theme::Appearance,
     workspace_search: String,
     workspace_match: usize,
-    closed_nav_groups: std::collections::HashSet<&'static str>,
+    highlight_match: bool,
+    closed_nav_groups: std::collections::HashSet<String>,
     drawer_open: bool,
+    directory_open: bool,
+    directory_maximized: bool,
     drawer_trigger: Option<egui::Id>,
     restore_navigation_focus: bool,
+    navigation_anchor: Option<egui::Id>,
     focus_directory: bool,
-    dashboard_question: String,
-    narrow_conversation: bool,
+    board: pages::dashboard::Board,
+    #[cfg(debug_assertions)]
+    objective_review: Option<pages::dashboard::ObjectiveReview>,
     brand_icon: egui::TextureHandle,
     game_media: crate::game_media::Catalogue,
     core: Core,
@@ -87,8 +98,11 @@ pub struct NexusApp {
     settings_read_only: bool,
     data_dir: PathBuf,
     page: Page,
+    reveal_workspace: Option<Page>,
     toasts: Vec<Toast>,
     /// Every alert of this run, behind the bell in the toolbar.
+    alert_scope: Option<(u64, u64)>,
+    alert_ship: Option<u64>,
     alert_history: crate::alert_history::AlertHistory,
     speaker: Speaker,
     applied_scale: f32,
@@ -104,6 +118,7 @@ pub struct NexusApp {
     combat: pages::combat::CombatUi,
     log: pages::logbook::LogbookUi,
     navigation_scope: Option<(u64, u64)>,
+    itineraries: Option<pages::navigation::recovery::Store>,
     map: pages::galaxy_map::MapUi,
     binds: pages::bindings::BindsUi,
     hud: pages::hud::HudUi,
@@ -120,7 +135,9 @@ pub struct NexusApp {
     shots: crate::screenshots::ScreenshotService,
     /// Local galaxy/market database + live EDDN feed.
     market: crate::market::MarketService,
+    buyers: crate::finder::BuyerBook,
     market_ui: pages::market::MarketUi,
+    station_lookup: crate::station::Lookup,
     colo: pages::colonisation::ColonisationUi,
     /// The "Ask" assistant and its page state.
     assistant: crate::assistant::AssistantService,
@@ -166,13 +183,17 @@ pub struct NexusApp {
 }
 
 impl NexusApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, data_dir: PathBuf, start_page: Option<Page>, shot: Option<ScreenshotJob>, ov: Overrides, owns_profile: bool) -> Self {
-        crate::theme::install(&cc.egui_ctx);
-        let appearance = ov.shot_appearance.or_else(|| cc.storage.and_then(|s| eframe::get_value(s, "appearance"))).unwrap_or_default();
-        crate::theme::apply(&cc.egui_ctx, appearance);
-        crate::gpu::watch(cc.wgpu_render_state.as_ref());
+    fn finish_startup(ctx: egui::Context, storage: Option<&dyn eframe::Storage>, data_dir: PathBuf, start_page: Option<Page>, shot: Option<ScreenshotJob>, ov: Overrides, owns_profile: bool, mut market: crate::market::MarketService) -> Self {
+        let appearance = ov.shot_appearance.or_else(|| storage.and_then(|s| eframe::get_value(s, "appearance"))).unwrap_or_default();
         let (mut settings, settings_problem) = Settings::load(&data_dir);
-        let wake = cc.egui_ctx.clone();
+        if crate::launch::tracing_cockpit() {
+            settings.accounts.eddn_listen = false;
+            settings.updates.check = false;
+            settings.auto_copy_next_system = false;
+            settings.tts_enabled = false;
+            settings.welcomed = true;
+        }
+        let wake = ctx.clone();
         let mut objectives = crate::objectives::ObjectiveService::start(&data_dir, owns_profile, move || wake.request_repaint());
         let settings_read_only = settings_problem.as_ref().is_some_and(|p| !p.can_save);
         let mut notices = Vec::new();
@@ -185,26 +206,29 @@ impl NexusApp {
             notices.extend(crate::notices::last_run(&data_dir, ov.gpu_reset));
             notices.extend(crate::notices::running_from_zip());
         }
-        let isolated = crate::launch::isolated();
+        let isolated = crate::launch::local_only();
         #[cfg(windows)]
         if !isolated && std::env::var_os(crate::launch::DATA_HOME).is_none() {
             notices.extend(crate::notices::legacy_windows_profile(&data_dir));
         }
-        if !isolated { nexus_hud::install::set_game_dir(settings.game_dir.as_deref()); }
-        let page = start_page.or_else(|| cc.storage.and_then(|s| eframe::get_value(s, "page"))).unwrap_or(Page::Dashboard);
+        if !crate::launch::isolated() && !crate::launch::tracing_cockpit() { nexus_hud::install::set_game_dir(settings.game_dir.as_deref()); }
+        let page = start_page.or_else(|| storage.and_then(|s| eframe::get_value(s, "page"))).unwrap_or(Page::Dashboard);
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("nexus-net").enable_all().build().expect("tokio runtime");
-        let mut market = crate::market::MarketService::open(&data_dir, &cc.egui_ctx);
         market.set_watches(&settings.price_watches);
         let own_journals = ov.journal_dir.is_none() && settings.journal_dir.is_none();
-        let core = start_core(&cc.egui_ctx, ov.journal_dir.as_ref().or(settings.journal_dir.as_ref()), market.history_sink(), &settings);
+        let core = start_core(&ctx, ov.journal_dir.as_ref().or(settings.journal_dir.as_ref()), market.history_sink(), &settings);
         objectives.set_journal(core.index.clone());
         market.attach(&core);
         market.set_listen(!isolated && settings.accounts.eddn_listen, rt.handle());
         // Test runs (CLI journal folder, screenshots) never upload, and never touch the game's screenshots: replayed
         // journals must not reach the services or the Pictures folder.
-        let live_run = !isolated && ov.journal_dir.is_none() && shot.is_none();
+        let follow_game = !crate::launch::isolated() && ov.journal_dir.is_none() && shot.is_none();
+        let live_run = !isolated && follow_game;
+        if owns_profile && follow_game && (live_run || crate::launch::offline()) {
+            crate::archive::start(&data_dir);
+        }
         let sync = if live_run { crate::sync::SyncService::start(&core, &settings.accounts, &data_dir, rt.handle()) } else { crate::sync::SyncService::disabled() };
-        let shots = if live_run { crate::screenshots::ScreenshotService::start(&core, &settings.screenshots, &cc.egui_ctx) } else { crate::screenshots::ScreenshotService::disabled() };
+        let shots = if live_run { crate::screenshots::ScreenshotService::start(&core, &settings.screenshots, &ctx) } else { crate::screenshots::ScreenshotService::disabled() };
         let mut market_ui = pages::market::MarketUi::new(settings.market.clone());
         if let Some(t) = ov.tab.as_deref().and_then(pages::market::Tab::from_name) {
             market_ui.tab = t;
@@ -214,7 +238,7 @@ impl NexusApp {
             market_ui.browse = shot.is_some() && ov.tab.as_deref().is_some_and(|n| n.eq_ignore_ascii_case("browse"));
         }
         let map = pages::galaxy_map::MapUi::new(ov.tab.as_deref() == Some("galaxy"));
-        pages::stats::open_tab(&cc.egui_ctx, ov.tab.as_deref());
+        pages::stats::open_tab(&ctx, ov.tab.as_deref());
         let speaker = Speaker::start();
         speaker.set_rate(settings.tts_rate);
         speaker.set_volume(settings.tts_volume);
@@ -249,32 +273,49 @@ impl NexusApp {
         // Test runs never check for updates; `--tab update` and its siblings show the update's states.
         let update = crate::update::Updater::new(live_run, &mut settings.updates, ov.updated_from.clone(), &data_dir, rt.handle().clone(), shot_tab.as_deref());
         let restarted = ov.updated_from.is_some();
-        let brand_icon = cc.egui_ctx.load_texture(
+        let brand_icon = ctx.load_texture(
             "praetorium-emblem",
             egui::ColorImage::from_rgba_unmultiplied([64, 64], &crate::icon::rgba(64)),
             egui::TextureOptions::LINEAR,
         );
         let support = crate::support::at_start(live_run, restarted, settings.support_reminder_dismissed, shot_tab.as_deref());
         let frontier = crate::frontier::Frontier::new(data_dir.clone(), owns_profile && live_run);
+        let mut settings_ui = pages::settings::SettingsUi::default();
+        if let Some(storage) = storage {
+            settings_ui.restore_section(&ctx, storage);
+        }
+        let mut log = pages::logbook::LogbookUi::default();
+        log.tab = storage.and_then(|s| eframe::get_value(s, "logbook-tab")).unwrap_or_default();
+        log.retire_scope();
+        let mut objective_ui = pages::objectives::ObjectiveUi::default();
+        objective_ui.narrow_conversation = shot_tab.as_deref() == Some("conversation");
+        objective_ui.conversation_hidden = storage
+            .and_then(|s| eframe::get_value(s, "hide-objective-conversation")).unwrap_or(false);
         NexusApp {
             brand_icon,
-            game_media: crate::game_media::Catalogue::load(&cc.egui_ctx),
+            game_media: crate::game_media::Catalogue::load(&ctx),
             core,
             appearance,
             workspace_search: String::new(),
             workspace_match: 0,
-            closed_nav_groups: Default::default(),
+            highlight_match: false,
+            closed_nav_groups: storage.and_then(|s| eframe::get_value(s, "closed-nav-groups")).unwrap_or_default(),
             drawer_open: false,
+            directory_open: false,
+            directory_maximized: false,
             drawer_trigger: None,
             restore_navigation_focus: false,
+            navigation_anchor: None,
             focus_directory: false,
-            dashboard_question: String::new(),
-            narrow_conversation: shot_tab.as_deref() == Some("conversation"),
+            board: Default::default(),
+            #[cfg(debug_assertions)]
+            objective_review: None,
             settings,
             notices,
             settings_read_only,
             data_dir,
             page,
+            reveal_workspace: None,
             // `--demo` screenshots show one banner so its design can be checked.
             toasts: if demo {
                 vec![Toast {
@@ -285,6 +326,8 @@ impl NexusApp {
             } else {
                 Vec::new()
             },
+            alert_scope: None,
+            alert_ship: None,
             alert_history,
             speaker,
             applied_scale: 0.0,
@@ -299,12 +342,13 @@ impl NexusApp {
             eng: pages::engineering::EngineeringUi::new(ov.tab.as_deref()),
             missions: pages::missions::MissionsUi::default(),
             combat: pages::combat::CombatUi::new(ov.tab.as_deref()),
-            log: Default::default(),
+            log,
             navigation_scope: None,
+            itineraries: (owns_profile && live_run).then(Default::default),
             map,
             binds: Default::default(),
             hud: pages::hud::HudUi::new(ov.tab.as_deref()),
-            settings_ui: Default::default(),
+            settings_ui,
             nav: pages::navigation::NavUi::new(ov.tab.as_deref()),
             rt,
             spansh: nexus_spansh::Spansh::gen2(isolated, 2),
@@ -313,7 +357,9 @@ impl NexusApp {
             frontier,
             shots,
             market,
+            buyers: Default::default(),
             market_ui,
+            station_lookup: Default::default(),
             colo: Default::default(),
             assistant: match shot_tab.as_deref() {
                 Some("r3-pending") => crate::assistant::AssistantService::screenshot_pending(false),
@@ -323,7 +369,7 @@ impl NexusApp {
             },
             ask_ui: pages::ask::AskUi::new(shot.is_some() && ov.tab.as_deref() == Some("tools")),
             objectives,
-            objective_ui: Default::default(),
+            objective_ui,
             mcp,
             agents_spansh,
             overrides: ov,
@@ -331,13 +377,13 @@ impl NexusApp {
             last_jump_count: None,
             flight: Default::default(),
             // Test runs read journals nobody is writing: whether the game runs here says nothing about them.
-            game_process: crate::game_process::GameProcess::start(live_run),
+            game_process: crate::game_process::GameProcess::start(follow_game),
             game_seen_here: false,
             own_journals,
             clipboard: None,
             overlay,
             xsoverlay: Default::default(),
-            dimmer_check: (!isolated).then(|| crate::jobs::Job::spawn(&cc.egui_ctx, crate::notices::old_dimmer_installed)),
+            dimmer_check: (!isolated).then(|| crate::jobs::Job::spawn(&ctx, crate::notices::old_dimmer_installed)),
             frame_started: None,
             // The first frames load fonts and textures: nothing is logged in the first 10 seconds.
             slow_frame_logged: Some(Instant::now()),
@@ -370,10 +416,9 @@ impl NexusApp {
             if self.navigation_scope != Some((model.source_generation(), model.active_generation())) {
                 return;
             }
-            if let Some(p) = self.nav.planned.as_mut() {
-                p.advance_for(gs);
-            }
-            if crate::launch::isolated() {
+            self.nav.sync_flight(gs);
+            self.nav.advance_routes(gs);
+            if crate::launch::local_only() {
                 return;
             }
             // Counted with the setting off too, so switching it on never acts on an old jump.
@@ -399,9 +444,12 @@ impl NexusApp {
 
     /// Shows an alert as a banner and keeps it in the alert history; a repeat within 20 seconds is left out of both.
     fn notify(&mut self, a: Alert) {
-        if !self.alert_history.push(&a) {
-            return;
+        if self.alert_history.push(&a) {
+            self.banner(a);
         }
+    }
+
+    fn banner(&mut self, a: Alert) {
         self.toasts.push(Toast { alert: a, born: Instant::now() });
         if self.toasts.len() > 5 {
             self.toasts.remove(0);
@@ -437,7 +485,11 @@ impl NexusApp {
             }
             gone
         };
-        if let Some(gs) = self.core.model.write().active_mut() {
+        let mut model = self.core.model.write();
+        if gone == Some(nexus_model::state::GameGone::Process) {
+            self.core.status.write().cockpit.process_ended(&model);
+        }
+        if let Some(gs) = model.active_mut() {
             gs.game_gone = gone;
         }
     }
@@ -459,7 +511,7 @@ impl NexusApp {
             match target {
                 Page::Exploration => {
                     self.explo.tab = pages::exploration::Tab::Current;
-                    self.explo.system = None;
+                    self.explo.follow_current();
                 }
                 Page::Exobiology => self.exo.tab = pages::exobio::Tab::ThisSystem,
                 _ => {}
@@ -491,13 +543,41 @@ impl NexusApp {
 
     fn drain_alerts(&mut self) {
         // Journal alerts first, then price alerts from the market watcher.
-        let mut incoming: Vec<Alert> = self.core.alerts.try_iter().collect();
+        let mut incoming = Vec::new();
         {
             let model = self.core.model.read();
+            let scope = (model.source_generation(), model.active_generation());
+            let changed = self.alert_scope.replace(scope).is_some_and(|old| old != scope);
+            let ship = model.active().and_then(|gs| gs.fleet.current_ship_id);
+            if changed || model.verified_fid().is_none() {
+                self.speaker.retire_below(u8::MAX);
+            }
+            if ship != self.alert_ship {
+                self.speaker.retire_ship();
+                self.alert_history.ship_changed();
+                self.overlay.retire_ship();
+                self.toasts.retain(|t| !crate::alert_history::ship_specific(&t.alert));
+                self.alert_ship = ship;
+            }
+            if changed {
+                self.alert_history = Default::default();
+                self.toasts.clear();
+                self.overlay.retire_scope();
+            }
+            for (origin, origin_ship, alert) in self.core.alerts.try_iter() {
+                if origin == scope && model.verified_fid().is_some()
+                    && (origin_ship == ship || !crate::alert_history::ship_specific(&alert))
+                {
+                    incoming.push(alert);
+                }
+            }
             self.market.set_watch_scope(Some(&model));
             self.market.drain_price_alerts(&mut incoming);
         }
-        for a in incoming {
+        for mut a in incoming {
+            if !self.settings.exobio.apply_notice(&mut a) { continue; }
+            // Apply the same duplicate decision to speech, overlay and history.
+            if !self.alert_history.push(&a) { continue; }
             let prio = match a.priority {
                 Priority::Low => 0,
                 Priority::Normal => 1,
@@ -506,326 +586,58 @@ impl NexusApp {
             };
             if self.settings.tts_enabled && !self.overrides.mute && prio >= self.settings.tts_min_priority
                 && let Some(s) = &a.speech {
-                    self.speaker.say(s.clone());
+                    self.speaker.alert(prio, crate::alert_history::ship_specific(&a), s.clone());
                 }
             self.overlay.alert(&a);
-            if !crate::launch::isolated() && self.settings.overlay.xsoverlay && self.shot.is_none() {
+            if !crate::launch::local_only()
+                && self.settings.overlay.xsoverlay
+                && self.shot.is_none()
+            {
                 self.xsoverlay.send(&a);
             }
-            self.notify(a);
+            self.banner(a);
         }
     }
 
-    fn sidebar(&mut self, ui: &mut Ui, wide: bool, drawer: bool, expandable: bool) {
-        let panel = ui.max_rect();
-        ui.painter().vline(panel.right() - 0.5, panel.y_range(), Stroke::new(1.0, pal::separator()));
-        let pad = if wide { 14.0 } else { 10.0 };
-        let inner = panel.shrink2(Vec2::new(pad, 14.0));
-        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(Layout::top_down(Align::Min)));
-        let ui = &mut ui;
-        // Reserve the footer first. On very short clients the header travels with
-        // the list instead of forcing Settings and the commander off the panel.
-        let footer_h = if wide { 124.0 } else { 100.0 };
-        let body_h = (inner.height() - footer_h - 8.0).max(1.0);
-        let mut body = ui.new_child(egui::UiBuilder::new()
-            .max_rect(Rect::from_min_size(inner.min, Vec2::new(inner.width(), body_h))));
-        body.set_clip_rect(body.clip_rect().intersect(body.max_rect()));
-        // Brand, optional rail toggle, conversation, search, gaps and one full row.
-        let header_h = 5.0 + 36.0 + 42.0 + if wide { 18.0 + 32.0 }
-            else if expandable { 12.0 + 38.0 + 3.0 + 38.0 } else { 3.0 + 38.0 };
-        let short = body_h < header_h + 5.0 * ui.spacing().item_spacing.y + 42.0;
-        if short {
-            egui::ScrollArea::vertical().id_salt(("short-nav", wide, drawer))
-                .min_scrolled_height(0.0).show(&mut body, |ui| self.navigation(ui, wide, drawer, expandable, true));
-        } else {
-            self.navigation(&mut body, wide, drawer, expandable, false);
-        }
-        self.commander_footer(ui, wide, footer_h);
-    }
-
-    fn navigation(&mut self, ui: &mut Ui, wide: bool, drawer: bool, expandable: bool, short: bool) {
-        let inner = ui.max_rect();
-        let toggle = if drawer { "Close navigation" } else if wide { "Collapse sidebar" } else { "Expand sidebar" };
-        let mut toggle_sidebar = false;
+    fn commander_menu(&mut self, ui: &Ui, trigger: &egui::Response) {
         let about = concat!("Praetorium ", env!("CARGO_PKG_VERSION"), "\nBased on Elite Nexus by CMDR Alka Uruskan and contributors.");
-        ui.add_space(5.0);
-        ui.horizontal(|ui| {
-            if !wide { ui.add_space(((inner.width() - 36.0) / 2.0).max(0.0)); }
-            let (tile, response) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
-            paint_app_tile(ui.painter(), self.brand_icon.id(), tile, 1.0);
-            response.on_hover_text(about);
-            if wide {
-                ui.label(RichText::new(crate::identity::NAME).font(display(19.0))).on_hover_text(about);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    toggle_sidebar = toolbar_button(ui, icon::SIDEBAR_SIMPLE, toggle, false).clicked();
-                });
+        workspace_popup(ui, trigger, |ui| {
+            let status = self.core.status.read().clone();
+            let model = self.core.model.clone();
+            let model = model.read();
+            let gs = model.active().filter(|_| matches!(status.phase, Phase::Live));
+            let live = self.live_run() && game_live(true, status.last_live, gs);
+            if nav_row(ui, icon::NOTE_PENCIL, "New conversation", false).clicked() {
+                self.assistant.clear();
+                self.open_workspace(Page::Ask);
+                ui.close();
             }
-        });
-        if !wide && expandable {
-            ui.add_space(12.0);
-            toggle_sidebar = nav_row(ui, icon::SIDEBAR_SIMPLE, toggle, false, false).clicked();
-        }
-        if toggle_sidebar {
-            if drawer { ui.close(); } else if expandable {
-                self.appearance.collapsed = Some(wide);
-                ui.ctx().request_repaint();
-            }
-        }
-        ui.add_space(if wide { 18.0 } else { 3.0 });
-        let new_conversation = sidebar_row(ui, icon::NOTE_PENCIL, "New conversation", false, wide, true, false);
-        if new_conversation.clicked() {
-            self.assistant.clear();
-            self.open_workspace(Page::Ask);
-        }
-        if !wide {
-            let search = nav_row(ui, icon::MAGNIFYING_GLASS, "Find a workspace", false, false);
-            self.drawer_trigger = Some(search.id);
-            if search.clicked() {
-                self.drawer_open = true;
-                self.focus_directory = true;
-                ui.ctx().request_repaint();
-            }
-        }
-        let search_id = egui::Id::new("workspace-search");
-        if wide && !drawer && !self.workspace_search.is_empty()
-            && ui.memory(|m| m.had_focus_last_frame(search_id))
-            && !egui::Popup::is_any_open(ui.ctx())
-            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
-        {
-            self.workspace_search.clear();
-            self.workspace_match = 0;
-            ui.memory_mut(|m| m.request_focus(search_id));
-        }
-        // Claim the arrows before TextEdit can use them to move its caret.
-        let (up, down, enter) = if wide && !self.workspace_search.trim().is_empty()
-            && ui.memory(|memory| memory.has_focus(search_id))
-        {
-            ui.input_mut(|input| (
-                input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
-                input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
-                input.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
-            ))
-        } else {
-            (false, false, false)
-        };
-        let search = wide.then(|| ui.horizontal(|ui| {
-            ui.add_space(11.0);
-            ui.label(RichText::new(icon::MAGNIFYING_GLASS).size(16.0).color(pal::dim()));
-            ui.add_sized([ui.available_width(), 32.0], egui::TextEdit::singleline(&mut self.workspace_search)
-                .id(search_id).hint_text("Find a workspace").frame(Frame::new()))
-        }).inner);
-        // Wait for the modal to own interaction. Requesting focus from the
-        // rail during the opening click loses it on the drawer sizing pass.
-        if drawer && self.focus_directory && let Some(field) = &search {
-            if ui.memory(|m| m.top_modal_layer() == Some(ui.layer_id())) {
-                field.request_focus();
-                self.focus_directory = false;
-            } else {
-                ui.ctx().request_repaint();
-            }
-        }
-        self.update.sidebar_line(ui, &self.settings.updates);
-        let query = if wide { self.workspace_search.trim().to_lowercase() } else { String::new() };
-        let groups: [(&str, &[(Page, &str)]); 4] = [
-            ("Workspace", &[(Page::Dashboard, "Dashboard"), (Page::Objectives, "Objectives"),
-                (Page::Navigation, "Navigation"), (Page::Fleet, "Fleet & inventory"), (Page::Logbook, "Activity")]),
-            ("Specialists", &[(Page::Exploration, "Exploration"), (Page::Exobiology, "Exobiology"), (Page::Market, "Market")]),
-            ("Conversations", &[(Page::Ask, "Current session")]),
-            ("All workspaces", &[(Page::GalaxyMap, "Galaxy map"), (Page::Mining, "Mining"), (Page::Colonisation, "Colonisation"),
-                (Page::Carrier, "Fleet carrier"), (Page::Engineering, "Engineering"), (Page::Missions, "Missions"),
-                (Page::Combat, "Combat"), (Page::Bgs, "BGS & Powerplay"), (Page::Statistics, "Statistics"),
-                (Page::Bindings, "Bindings"), (Page::Hud, "HUD & cockpit")]),
-        ];
-        let matching = |page: Page, label: &str| page.label().to_lowercase().contains(&query) || label.to_lowercase().contains(&query);
-        let matches = groups.iter().flat_map(|(_, items)| items.iter().copied())
-            .chain([(Page::Settings, "Settings"), (Page::Accounts, "Accounts & sync")]);
-        let results: Vec<Page> = if query.is_empty() { Vec::new() } else {
-            matches.filter(|(page, label)| matching(*page, label)).map(|(page, _)| page).collect()
-        };
-        if let Some(search) = &search {
-            if search.changed() {
-                self.workspace_match = 0;
-            }
-            if !results.is_empty() && (search.has_focus() || search.lost_focus()) {
-                let last = results.len() - 1;
-                self.workspace_match = self.workspace_match.min(last);
-                if up { self.workspace_match = self.workspace_match.checked_sub(1).unwrap_or(last); }
-                if down { self.workspace_match = (self.workspace_match + 1) % results.len(); }
-                if enter {
-                    self.open_workspace(results[self.workspace_match]);
-                }
-            }
-        }
-        let highlighted = results.get(self.workspace_match).copied().filter(|_| search.as_ref().is_some_and(|r| r.has_focus()));
-        let reveal = highlighted.filter(|_| up || down || search.as_ref().is_some_and(egui::Response::changed));
-        ui.add_space(5.0);
-        let mut list = |ui: &mut Ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let mut destination = None;
-            let mut jump_to_specialists = false;
-            for (i, (group, items)) in groups.iter().enumerate() {
-                if !items.iter().any(|(page, label)| matching(*page, label)) { continue; }
-                if i > 0 { ui.add_space(if wide { 13.0 } else { 8.0 }); }
-                if wide {
-                    let open = !query.is_empty() || !self.closed_nav_groups.contains(group);
-                    let text = if open { icon::CARET_DOWN } else { icon::CARET_RIGHT };
-                    let response = group_heading(ui, group, text);
-                    if response.gained_focus() { response.scroll_to_me(None); }
-                    if !open && items.iter().any(|(page, _)| *page == self.page) {
-                        ui.painter().circle_filled(response.rect.left_center() + Vec2::new(3.0, 0.0), 3.0, pal::accent());
-                    }
-                    if query.is_empty() && response.clicked() {
-                        if open { self.closed_nav_groups.insert(group); }
-                        else { self.closed_nav_groups.remove(group); }
-                    }
-                    if !open { continue; }
-                } else {
-                    let glyph = [icon::STACK, icon::COMPASS, icon::CHATS, icon::LIST][i];
-                    let current = items.iter().any(|(page, _)| *page == self.page);
-                    let trigger = nav_row(ui, glyph, group, current, false);
-                    ui.painter().text(trigger.rect.right_center() - Vec2::new(4.0, 0.0),
-                        Align2::RIGHT_CENTER, icon::CARET_RIGHT, egui::FontId::proportional(11.0), pal::dim());
-                    workspace_popup(ui, &trigger, WorkspaceMenu::Group, |ui| {
-                        ui.strong(*group);
-                        for &(page, label) in *items {
-                            let row = nav_row(ui, page.icon(), label, page == self.page, true);
-                            if row.clicked() {
-                                destination = Some(page);
-                                ui.close();
-                            }
-                        }
-                    });
-                }
-                if i == 3 && query.is_empty() && wide {
-                    if jump_to_specialists { ui.scroll_to_cursor(Some(Align::TOP)); }
-                    for pair in items.chunks(2) {
-                        ui.columns(2, |columns| {
-                            for (ui, &(page, label)) in columns.iter_mut().zip(pair) {
-                                if sidebar_row(ui, page.icon(), label, self.page == page, wide, false, true).clicked() {
-                                    destination = Some(page);
-                                }
-                            }
-                        });
-                    }
-                    continue;
-                }
-                if i == 3 && jump_to_specialists { ui.scroll_to_cursor(Some(Align::TOP)); }
-                for &(page, label) in items.iter().filter(|(page, label)| matching(*page, label)) {
-                    let glyph = match page {
-                        Page::Dashboard => icon::SQUARES_FOUR,
-                        Page::Ask => icon::CHAT_CIRCLE,
-                        _ => page.icon(),
-                    };
-                    let row = nav_row(ui, glyph, label, self.page == page || highlighted == Some(page), wide);
-                    if row.clicked() { destination = Some(page); }
-                    if reveal == Some(page) {
-                        row.scroll_to_me(Some(Align::Center));
-                    }
-                }
-                if i == 1 && query.is_empty() && nav_row(ui, icon::DOTS_THREE, "All specialists", false, wide).clicked() {
-                    self.closed_nav_groups.remove("All workspaces");
-                    jump_to_specialists = true;
-                }
-                if i == 2 && wide && query.is_empty() {
-                    ui.horizontal(|ui| {
-                        ui.add_space(34.0);
-                        widgets::footnote(ui, "Available while app is open");
-                    });
-                }
-            }
-            for (page, label) in [(Page::Settings, "Settings"), (Page::Accounts, "Accounts & sync")] {
-                if !query.is_empty() && matching(page, label) {
-                    let row = nav_row(ui, page.icon(), label, self.page == page || highlighted == Some(page), wide);
-                    if reveal == Some(page) {
-                        row.scroll_to_me(Some(Align::Center));
-                    }
-                    if row.clicked() { destination = Some(page); }
-                }
-            }
-            if !query.is_empty() && results.is_empty() {
-                widgets::footnote(ui, "No matching workspaces");
-            }
-            destination
-        };
-        let destination = if short {
-            list(ui)
-        } else {
-            egui::ScrollArea::vertical().id_salt(("nav", wide, drawer))
-                .min_scrolled_height(0.0).auto_shrink([false, true]).show(ui, list).inner
-        };
-        if let Some(destination) = destination {
-            self.open_workspace(destination);
-        }
-    }
-
-    fn commander_footer(&mut self, ui: &mut Ui, wide: bool, footer_h: f32) {
-        let about = concat!("Praetorium ", env!("CARGO_PKG_VERSION"), "\nBased on Elite Nexus by CMDR Alka Uruskan and contributors.");
-        let model = self.core.model.clone();
-        let model = model.read();
-        let gs = model.active();
-        let rest = ui.available_rect_before_wrap();
-        let card = Rect::from_min_max(egui::pos2(rest.left(), rest.bottom() - footer_h), rest.max);
-        let mut footer = ui.new_child(egui::UiBuilder::new().max_rect(card).layout(Layout::top_down(Align::Min)));
-        if nav_row(&mut footer, Page::Settings.icon(), Page::Settings.label(), self.page == Page::Settings, wide).clicked() {
-            self.open_workspace(Page::Settings);
-        }
-        footer.separator();
-        let trigger = if wide {
-            footer.horizontal(|ui| {
-                let name = gs.map_or("Commander account", |gs| gs.cmdr.name.as_str());
-                let profile_width = (ui.available_width() - 34.0 - ui.spacing().item_spacing.x).max(0.0);
-                let account = ui.scope(|ui| {
-                    ui.set_width(profile_width);
-                    account_row(ui, name, self.page == Page::Accounts)
-                }).inner;
-                let detail = gs.map(|gs| {
-                    let ship = gs.fleet.current().map(|ship| {
-                        let name = if ship.name.trim().is_empty() { &ship.type_name } else { &ship.name };
-                        format!("{name} · {:.1} / {:.0} t fuel\n", gs.fleet.fuel_main, ship.fuel_main_capacity)
-                    }).unwrap_or_default();
-                    format!("CMDR {name}\n{ship}{} · {}", gs.location.system, gs.location.situation())
-                }).unwrap_or_default();
-                let avatar_at = account.rect.left_center() + Vec2::new(22.0, 0.0);
-                if account.on_hover_text(&detail).clicked() { self.open_workspace(Page::Accounts); }
-                let avatar = Rect::from_center_size(avatar_at, Vec2::splat(36.0));
-                let response = ui.interact(avatar, ui.make_persistent_id("commander-overview"), Sense::click());
-                response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Commander overview"));
-                ui.painter().circle_filled(avatar_at, 18.0, if response.hovered() { pal::control() } else { pal::card_hi() });
-                let initials: String = name.split_whitespace().take(2).filter_map(|name| name.chars().next()).collect();
-                ui.painter().text(avatar_at, Align2::CENTER_CENTER, initials, display(12.0), pal::dim());
-                if response.on_hover_text(detail).clicked() { self.open_workspace(Page::Dashboard); }
-                toolbar_button(ui, icon::DOTS_THREE, "Commander account menu", false)
-            }).inner
-        } else {
-            let response = nav_row(&mut footer, icon::USER_CIRCLE, "Accounts & sync", self.page == Page::Accounts, false);
-            if response.clicked() { self.open_workspace(Page::Accounts); }
-            response
-        };
-        if wide && let Some(gs) = gs
-            && let Some(ship) = gs.fleet.current().filter(|ship| ship.fuel_main_capacity > 0.0)
-        {
-            let fuel = gs.fleet.fuel_main;
-            let capacity = ship.fuel_main_capacity;
-            let fraction = (fuel / capacity) as f32;
-            let color = if fraction < 0.25 { pal::bad() } else if fraction < 0.5 { pal::warn() } else { pal::cyan() };
-            widgets::bar(&mut footer, fraction, color, 3.0, None)
-                .on_hover_text(format!("{fuel:.1} / {capacity:.0} t fuel · {}", gs.location.system));
-        }
-        workspace_popup(&footer, &trigger, if wide { WorkspaceMenu::Account } else { WorkspaceMenu::Context }, |ui| {
             if let Some(gs) = gs {
                 ui.strong(format!("CMDR {}", gs.cmdr.name));
                 if let Some(ship) = gs.fleet.current() {
                     let name = if ship.name.trim().is_empty() { ship.type_name.clone() } else { format!("{} · {}", ship.name, ship.type_name) };
-                    widgets::footnote(ui, &name);
-                    if ship.fuel_main_capacity > 0.0 {
-                        widgets::footnote(ui, &format!("{:.1} / {:.0} t fuel", gs.fleet.fuel_main, ship.fuel_main_capacity));
+                    let kind = if live && gs.in_own_main_ship() { "Current ship" } else { "Last recorded ship" };
+                    widgets::footnote(ui, &format!("{kind} · {name}"));
+                    if let Some((fraction, reading)) = pages::dashboard::recorded_fuel(gs) {
+                        let color = if fraction < 0.25 { pal::bad() } else if fraction < 0.5 { pal::warn() } else { pal::cyan() };
+                        widgets::bar(ui, fraction, color, 3.0, None);
+                        widgets::footnote(ui, &reading);
                     }
                 }
-                widgets::footnote(ui, &format!("{} · {}", gs.location.system, gs.location.situation()));
+                let location = pages::dashboard::commander_location(gs, live);
+                widgets::footnote(ui, &format!("{location} · {}", gs.location.system));
+                if model.verified_fid().is_none() {
+                    widgets::footnote(ui, "Commander identity unverified");
+                }
             }
+            widgets::footnote(ui, "To switch commanders, sign in to the other commander in Elite. Praetorium follows the active journal.");
             widgets::footnote(ui, about);
+            if gs.is_some() && nav_row(ui, icon::USER_CIRCLE, "Commander profile", false).clicked() {
+                pages::dashboard::request_profile(ui.ctx());
+                ui.close();
+            }
             for (page, label) in [(Page::Dashboard, "Commander overview"), (Page::Accounts, "Accounts & Sync"), (Page::Settings, "Settings")] {
-                if nav_row(ui, page.icon(), label, page == self.page, true).clicked() {
+                if nav_row(ui, page.icon(), label, page == self.page).clicked() {
                     self.open_workspace(page);
                     ui.close();
                 }
@@ -836,205 +648,169 @@ impl NexusApp {
     fn open_workspace(&mut self, page: Page) {
         self.page = page;
         self.drawer_open = false;
+        self.directory_open = false;
         self.workspace_search.clear();
         self.workspace_match = 0;
     }
 
-    /// Large title on the left; live status, credits and the HUD button as toolbar capsules on the right.
-    fn page_header(&mut self, ui: &mut Ui, title: &str, subtitle: &str) {
-        let status = self.core.status.read().clone();
-        let narrow = ui.available_width() < 860.0;
-        // Toolbar items, left to right: credits, live feed, uploads, their pause, status.
-        let mut items: Vec<CapItem> = Vec::new();
-        {
-            let model = self.core.model.read();
-            let gs = model.active();
-            if gs.is_some() {
-                use crate::objectives::assessment::{AssessmentEvidence, BalanceEvidence};
-                let live = self.live_run() && game_live(true, status.last_live, gs);
-                if let Some(balance) = BalanceEvidence::capture(AssessmentEvidence::capture(&model, live)) {
-                    let value = balance.tracked.map_or(balance.confirmed, |(tracked, _)| tracked);
-                    let cr = if narrow { widgets::short_credits(value) } else { widgets::credits(value) };
-                    let label = if balance.tracked.is_some() { format!("{cr} est.") } else { cr };
-                    let at = balance.confirmed_at.to_local_string("%d %b %Y, %H:%M:%S");
-                    let mut tip = format!("{} ({at})", balance.confirmed_text());
-                    if let (Some(tracked), Some((_, at))) = (balance.tracked_text(), balance.tracked) {
-                        let transaction_at = at.to_local_string("%d %b %Y, %H:%M:%S");
-                        tip.push_str(&format!("\n{tracked}\nLast applied transaction · {transaction_at}"));
-                    }
-                    if let Some(freshness) = balance.freshness_text() {
-                        tip.push_str(&format!("\n{freshness}"));
-                    }
-                    items.push(CapItem::new(label, pal::gold(), true).tip(tip));
-                } else {
-                    items.push(CapItem::new("Balance unavailable".into(), pal::dim(), false).tip("A verified game-confirmed balance is needed."));
-                }
-            }
-            if let Some((connected, per_min)) = self.market.feed_state() {
-                let text = match (connected, narrow) {
-                    (true, false) => format!("{} EDDN {per_min}/min", icon::BROADCAST),
-                    (true, true) => format!("{} {per_min}/min", icon::BROADCAST),
-                    (false, _) => format!("{} EDDN…", icon::BROADCAST),
-                };
-                items.push(CapItem::new(text, if connected { pal::dim() } else { pal::warn() }, false).action(CapAction::MarketDb).tip(if connected { "Live market feed from EDDN. Click for the market database." } else { "EDDN disconnected. Click for the market database." }));
-            }
-            if self.sync.any_enabled() {
-                let st = self.sync.status();
-                let all = [&st.eddn, &st.edsm, &st.inara, &st.edastro];
-                let sent: u64 = all.iter().map(|x| x.sent).sum();
-                let queued: usize = all.iter().map(|x| x.queued).sum();
-                let trouble = all.iter().any(|x| x.paused.is_some() || (x.last_error.is_some() && x.last_success.is_none()));
-                let text = if queued > 0 { format!("{} {sent} · {queued} queued", icon::CLOUD_ARROW_UP) } else { format!("{} {sent}", icon::CLOUD_ARROW_UP) };
-                items.push(CapItem::new(text, if trouble { pal::warn() } else { pal::dim() }, false).action(CapAction::Accounts).tip("Uploads sent this session (EDDN / EDSM / Inara / EDAstro). Click for details."));
-            }
-            // One button pauses or resumes every upload that's on; Accounts & sync has a switch for each.
-            let uploads = self.sync.uploads();
-            if !uploads.is_empty() {
-                let names: Vec<&str> = uploads.iter().map(|(service, _)| service.name()).collect();
-                let paused: Vec<&str> = uploads.iter().filter(|(_, paused)| *paused).map(|(service, _)| service.name()).collect();
-                let what = if let [(one, _)] = uploads.as_slice() { one.name() } else { "uploads" };
-                let item = if paused.is_empty() {
-                    let mut tip = format!("Stop sharing with {}, e.g. to keep where you are to yourself. What happens while paused is dropped, not sent later.", crate::settings::and_list(&names));
-                    if names.contains(&"EDDN") {
-                        tip += " Prices go to EDDN only when you undock, so pausing while docked keeps a market you just found to yourself.";
-                    }
-                    CapItem::new(format!("{} Pause {what}", icon::PAUSE), pal::text(), false).tip(tip)
-                } else {
-                    let tip = format!("Paused: {}. What happens meanwhile is dropped, not sent later. Click to share again.", crate::settings::and_list(&paused));
-                    CapItem::new(format!("{} Resume {what}", icon::PLAY), pal::warn(), false).tip(tip)
-                };
-                items.push(item.action(CapAction::TogglePause));
-            }
-            let (label, col) = match &status.phase {
-                Phase::Live if !self.live_run() => ("Replay", pal::dim()),
-                Phase::Live => {
-                    if game_live(true, status.last_live, gs) { ("Live", pal::good()) } else { ("Offline", pal::gray()) }
-                }
-                Phase::Loading { .. } | Phase::Starting => ("Loading", pal::warn()),
-                Phase::Error(_) => ("Error", pal::bad()),
-            };
-            let tip = match label {
-                "Live" => "The game is running. Following the journal live.",
-                "Replay" => "Isolated journal source. Live game status is unavailable.",
-                "Loading" => "Reading journal files.",
-                "Error" => "Could not read the journal. Check the journal folder.",
-                _ => "Waiting for the game.",
-            };
-            items.push(CapItem::new(label.to_string(), col, true).dot(col).tip(tip));
+    // The toolbar and Dashboard render the same records. Both must select the
+    // consuming tab, even when a different ship or historical receipt was open.
+    fn inspect_holdings(&mut self, page: Page) {
+        match page {
+            Page::Exploration => self.explo.inspect_sales(None),
+            Page::Exobiology => self.exo.inspect_sales(None),
+            Page::Logbook => self.log.inspect_history(true),
+            Page::Fleet => self.fleet.inspect_active(),
+            _ => {}
         }
+        self.reveal_workspace = Some(page);
+        self.open_workspace(page);
+    }
+
+    fn inspect_claims(&mut self, bond: Option<bool>) {
+        self.combat.inspect_claims(bond);
+        self.reveal_workspace = Some(Page::Combat);
+        self.open_workspace(Page::Combat);
+    }
+
+    fn workspace_heading(&self, ui: &mut Ui, title: &str, subtitle: &str) {
+        if matches!(self.page, Page::Dashboard | Page::Ask) { return; }
+        ui.add_space(10.);
+        ui.label(RichText::new(title).font(display(20.)).color(pal::text()));
+        if !subtitle.is_empty() {
+            ui.add(egui::Label::new(RichText::new(subtitle).size(size::FOOTNOTE).color(pal::dim())).wrap());
+        }
+        ui.add_space(8.);
+    }
+
+    fn sharing_controls(&self, narrow: bool, items: &mut Vec<CapItem>) {
+        if let Some((connected, per_min)) = self.market.feed_state() {
+            let text = match (connected, narrow) {
+                (true, false) => format!("{} EDDN {per_min}/min", icon::BROADCAST),
+                (true, true) => format!("{} {per_min}/min", icon::BROADCAST),
+                (false, _) => format!("{} EDDN…", icon::BROADCAST),
+            };
+            items.push(CapItem::new(text, if connected { pal::dim() } else { pal::warn() }, false).action(CapAction::MarketDb).tip(if connected { "Live market feed from EDDN. Click for the market database." } else { "EDDN disconnected. Click for the market database." }));
+        }
+        if self.sync.any_enabled() {
+            let st = self.sync.status();
+            let all = [&st.eddn, &st.edsm, &st.inara, &st.edastro];
+            let sent: u64 = all.iter().map(|x| x.sent).sum();
+            let queued: usize = all.iter().map(|x| x.queued).sum();
+            let trouble = all.iter().any(|x| x.paused.is_some() || (x.last_error.is_some() && x.last_success.is_none()));
+            let text = if queued > 0 { format!("{} {sent} · {queued} queued", icon::CLOUD_ARROW_UP) } else { format!("{} {sent}", icon::CLOUD_ARROW_UP) };
+            items.push(CapItem::new(text, if trouble { pal::warn() } else { pal::dim() }, false).action(CapAction::Accounts).tip("Uploads sent this session (EDDN / EDSM / Inara / EDAstro). Click for details."));
+        }
+        // One button pauses or resumes every upload that's on; Accounts & sync has a switch for each.
+        let uploads = self.sync.uploads();
+        if !uploads.is_empty() {
+            let names: Vec<&str> = uploads.iter().map(|(service, _)| service.name()).collect();
+            let paused: Vec<&str> = uploads.iter().filter(|(_, paused)| *paused).map(|(service, _)| service.name()).collect();
+            let what = if let [(one, _)] = uploads.as_slice() { one.name() } else { "uploads" };
+            let item = if paused.is_empty() {
+                let mut tip = format!("Stop sharing with {}, e.g. to keep where you are to yourself. What happens while paused is dropped, not sent later.", crate::settings::and_list(&names));
+                if names.contains(&"EDDN") {
+                    tip += " Prices go to EDDN only when you undock, so pausing while docked keeps a market you just found to yourself.";
+                }
+                CapItem::new(format!("{} Pause {what}", icon::PAUSE), pal::text(), false).tip(tip)
+            } else {
+                let tip = format!("Paused: {}. What happens meanwhile is dropped, not sent later. Click to share again.", crate::settings::and_list(&paused));
+                CapItem::new(format!("{} Resume {what}", icon::PLAY), pal::warn(), false).tip(tip)
+            };
+            items.push(item.action(CapAction::TogglePause));
+        }
+    }
+
+    fn toolbar_tools(&mut self, ui: &mut Ui, items: &[CapItem]) -> (Option<CapAction>, bool) {
         let mut action = None;
-        ui.add_space(12.0);
-        let page_label = self.page.label();
-        let breadcrumb = |ui: &mut Ui| {
-            ui.label(RichText::new("Workspace").size(14.0).color(pal::faint()));
-            ui.label(RichText::new(icon::CARET_RIGHT).size(11.0).color(pal::faint()));
-            ui.label(RichText::new(page_label).font(display(14.0)));
-        };
-        let tight = ui.available_width() < 1040.0;
-        if tight { ui.horizontal(breadcrumb); }
         let mut settings = false;
-        ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 39.0), Layout::left_to_right(Align::Center), |ui| {
-            if !tight { breadcrumb(ui); }
-            ui.with_layout(Layout::right_to_left(Align::Center).with_main_wrap(true), |ui| {
-                Frame::new().stroke(Stroke::new(1.0, pal::separator())).corner_radius(10).inner_margin(3).show(ui, |ui| {
-                    self.accent_controls(ui);
-                });
-                Frame::new().stroke(Stroke::new(1.0, pal::separator())).corner_radius(10).inner_margin(2).show(ui, |ui| {
-                    for (theme, glyph, label) in [
-                        (egui::ThemePreference::System, icon::MONITOR, "Follow system appearance"),
-                        (egui::ThemePreference::Light, icon::SUN, "Light appearance"),
-                        (egui::ThemePreference::Dark, icon::MOON, "Dark appearance"),
-                    ] {
-                        if toolbar_button(ui, glyph, label, self.appearance.theme == theme).clicked() {
-                            self.appearance.theme = theme;
-                        }
-                    }
-                });
-                if crate::launch::isolated() {
-                    ui.add(egui::Label::new(RichText::new(format!("{}  Isolated test mode", icon::FLASK)).size(12.0))
-                        .sense(Sense::hover())).on_hover_text("Services and protected actions disabled; default test profile is temporary.");
-                }
-                for item in items.iter().rev() {
-                    action = toolbar_capsule(ui, std::slice::from_ref(item)).or(action);
-                }
-                settings |= toolbar_button(ui, icon::PALETTE, "Appearance settings", false).clicked();
-                // The alert history, at the far right as macOS keeps its notifications.
-                let unseen = self.alert_history.unseen();
-                let tip = match unseen {
-                    0 => "Alerts: every banner shown since Praetorium started, newest first, with its time".to_string(),
-                    1 => "1 new alert since you last looked. Click for the alert history.".to_string(),
-                    n => format!("{n} new alerts since you last looked. Click for the alert history."),
-                };
-                let bell = toolbar_button(ui, icon::BELL, &tip, self.alert_history.is_open());
-                if unseen > 0 {
-                    bell_badge(ui.painter(), bell.rect, unseen);
-                }
-                if bell.clicked() {
-                    self.alert_history.toggle();
-                }
-                self.alert_history.show(&bell);
-                ui.add_space(6.0);
-                let ai = &self.settings.ai;
-                let background = !crate::launch::isolated() && self.objectives.ask_scope(&self.core.model.read())
-                    .is_some_and(|(fid, source)| ai.proactive_enabled(fid, source));
-                let activity = if self.assistant.busy() { "Ask request in progress" }
-                    else if self.assistant.draining() { "Stopping Ask request" }
-                    else { self.assistant.executive.activity() };
-                let usage_button = toolbar_button(ui, icon::CHART_BAR, &format!("AI usage / {activity}"), false);
-                egui::Popup::menu(&usage_button).frame(widgets::popover_frame(ui.style())).gap(6.0).show(|ui| {
-                    let bounds = ui.ctx().content_rect().size() - Vec2::splat(48.0);
-                    egui::ScrollArea::both().max_width(bounds.x.min(520.0)).max_height(bounds.y)
-                        .show(ui, |ui| pages::ask::session_usage(ui, &self.assistant, ai, background, activity));
-                });
-                ui.add_space(6.0);
-                let ov = &mut self.settings.overlay;
-                // Wayland doesn't let a window keep itself above the others; XWayland does.
-                let wayland = cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
-                let tip = match (ov.enabled, wayland) {
-                    (true, _) => "Overlay on: the island at the top of the game's screen. Click to switch it off.",
-                    (false, true) => {
-                        "Overlay: a small island at the top of the game's screen that says what's going on. Wayland doesn't let apps stay on top: to keep it above the game, start Praetorium as WAYLAND_DISPLAY= ./Praetorium (it then runs through XWayland)."
-                    }
-                    (false, false) => "Overlay: a small island at the top of the game's screen that says what's going on",
-                };
-                if toolbar_button(ui, icon::PICTURE_IN_PICTURE, tip, ov.enabled).clicked() {
-                    ov.enabled = !ov.enabled;
-                    self.settings_dirty = Some(Instant::now());
-                }
-                if ov.enabled {
-                    ui.add_space(6.0);
-                    let (glyph, tip) = if ov.locked {
-                        (icon::LOCK_SIMPLE, "Locked: clicks go to the game. Click to unlock the overlay, then drag it where you want it.")
-                    } else {
-                        (icon::LOCK_SIMPLE_OPEN, "Unlocked: drag the overlay to move it, or click it to open its page here. Click to lock it again.")
-                    };
-                    if toolbar_button(ui, glyph, tip, !ov.locked).clicked() {
-                        ov.locked = !ov.locked;
-                        self.settings_dirty = Some(Instant::now());
-                    }
-                }
-            });
+        Frame::new().stroke(Stroke::new(1.0, pal::separator())).corner_radius(10).inner_margin(3).show(ui, |ui| {
+            self.accent_controls(ui);
         });
-        if settings { self.page = Page::Settings; }
-        ui.add_space(12.0);
-        let edge = ui.available_rect_before_wrap().left_top();
-        ui.painter().hline(
-            egui::Rangef::new(edge.x - 48.0, ui.max_rect().right() + 48.0),
-            edge.y, Stroke::new(1.0, pal::separator()),
-        );
-        ui.add_space(13.0);
-        if self.page == Page::Dashboard && title == "Command workspace" {
-            let model = self.core.model.read();
-            if let Some(gs) = model.active() { pages::dashboard::heading(ui, gs, title); }
-        } else {
-            let title_size = if matches!(self.page, Page::Ask | Page::Objectives) { 40.0 } else { size::LARGE_TITLE };
-            ui.label(RichText::new(title).font(display(title_size)).color(pal::text()));
-            if !subtitle.is_empty() {
-                ui.add(egui::Label::new(RichText::new(subtitle).size(size::CALLOUT).color(pal::dim())).wrap());
+        Frame::new().stroke(Stroke::new(1.0, pal::separator())).corner_radius(10).inner_margin(2).show(ui, |ui| {
+            for (theme, glyph, label) in [
+                (egui::ThemePreference::System, icon::MONITOR, "Follow system appearance"),
+                (egui::ThemePreference::Light, icon::SUN, "Light appearance"),
+                (egui::ThemePreference::Dark, icon::MOON, "Dark appearance"),
+            ] {
+                if toolbar_button(ui, glyph, label, self.appearance.theme == theme).clicked() {
+                    self.appearance.theme = theme;
+                }
             }
-            ui.add_space(14.0);
+        });
+        if crate::launch::tracing_cockpit() {
+            ui.label("Local diagnostics");
+        } else if crate::launch::isolated() {
+            ui.add(egui::Label::new(RichText::new(format!("{}  Isolated test mode", icon::FLASK)).size(12.0))
+                .sense(Sense::hover())).on_hover_text("Services and protected actions disabled; default test profile is temporary.");
         }
+        for item in items.iter().rev() {
+            action = toolbar_capsule(ui, std::slice::from_ref(item)).or(action);
+        }
+        settings |= toolbar_button(ui, icon::PALETTE, "Appearance settings", false).clicked();
+        // The alert history, at the far right as macOS keeps its notifications.
+        let unseen = self.alert_history.unseen();
+        let tip = match unseen {
+            0 => "Alerts: every banner in the current alert log, newest first, with its time".to_string(),
+            1 => "1 new alert since you last looked. Click for the alert history.".to_string(),
+            n => format!("{n} new alerts since you last looked. Click for the alert history."),
+        };
+        let bell = toolbar_button(ui, icon::BELL, &tip, self.alert_history.is_open());
+        if unseen > 0 {
+            bell_badge(ui.painter(), bell.rect, unseen);
+        }
+        if bell.clicked() {
+            self.alert_history.toggle();
+        }
+        self.alert_history.show(&bell);
+        ui.add_space(6.0);
+        let ai = &self.settings.ai;
+        let background = !crate::launch::local_only() && self.objectives.ask_scope(&self.core.model.read())
+            .is_some_and(|(fid, source)| ai.proactive_enabled(fid, source));
+        let activity = if self.assistant.busy() { "Ask request in progress" }
+            else if self.assistant.draining() { "Stopping Ask request" }
+            else { self.assistant.executive.activity() };
+        let usage_button = toolbar_button(ui, icon::CHART_BAR, &format!("AI usage / {activity}"), false);
+        egui::Popup::menu(&usage_button).frame(widgets::popover_frame(ui.style())).gap(6.0).show(|ui| {
+            let bounds = ui.ctx().content_rect().size() - Vec2::splat(48.0);
+            egui::ScrollArea::both().max_width(bounds.x.min(520.0)).max_height(bounds.y)
+                .show(ui, |ui| pages::ask::session_usage(ui, &self.assistant, ai, background, activity));
+        });
+        ui.add_space(6.0);
+        let ov = &mut self.settings.overlay;
+        // Wayland doesn't let a window keep itself above the others; XWayland does.
+        let wayland = cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+        let tip = match (ov.enabled, wayland) {
+            (true, _) => "Overlay on: the island at the top of the game's screen. Click to switch it off.",
+            (false, true) => {
+                "Overlay: a small island at the top of the game's screen that says what's going on. Wayland doesn't let apps stay on top: to keep it above the game, start Praetorium as WAYLAND_DISPLAY= ./Praetorium (it then runs through XWayland)."
+            }
+            (false, false) => "Overlay: a small island at the top of the game's screen that says what's going on",
+        };
+        if toolbar_button(ui, icon::PICTURE_IN_PICTURE, tip, ov.enabled).clicked() {
+            ov.enabled = !ov.enabled;
+            self.settings_dirty = Some(Instant::now());
+        }
+        if ov.enabled {
+            ui.add_space(6.0);
+            let (glyph, tip) = if ov.locked {
+                (icon::LOCK_SIMPLE, "Locked: clicks go to the game. Click to unlock the overlay, then drag it where you want it.")
+            } else {
+                (icon::LOCK_SIMPLE_OPEN, "Unlocked: drag the overlay to move it, or click it to open its page here. Click to lock it again.")
+            };
+            if toolbar_button(ui, glyph, tip, !ov.locked).clicked() {
+                ov.locked = !ov.locked;
+                self.settings_dirty = Some(Instant::now());
+            }
+        }
+        (action, settings)
+    }
+
+    fn toolbar_action(&mut self, ui: &Ui, action: Option<CapAction>) {
         match action {
+            Some(item @ (CapAction::Profile | CapAction::Finance | CapAction::Connections)) => {
+                pages::dashboard::toolbar(ui.ctx(), matches!(item, CapAction::Finance), matches!(item, CapAction::Connections));
+            }
             Some(CapAction::MarketDb) => {
                 self.page = Page::Market;
                 self.market_ui.tab = pages::market::Tab::Database;
@@ -1066,7 +842,11 @@ impl NexusApp {
                 self.appearance.accent = accent;
             }
         }
-        let trigger = ui.add(egui::Button::new(RichText::new("Accent").size(12.0)).frame(false));
+        // Keep the hit target stable even when a non-shortcut accent is active.
+        let name = Accent::OPTIONS.iter().find(|(a, _)| *a == selected).map_or("Accent", |(_, name)| *name);
+        let trigger = ui.add(egui::Button::new(RichText::new("Accent").size(12.0).color(selected.colors(ui.ctx().theme()).0))
+            .frame(false).min_size(Vec2::new(50., 24.))).on_hover_text(format!("Accent · {name}"));
+        trigger.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), format!("Accent · {name}")));
         egui::Popup::menu(&trigger).frame(widgets::popover_frame(ui.style())).show(|ui| {
             for (accent, label) in Accent::OPTIONS {
                 if ui.selectable_label(selected == accent, label).clicked() {
@@ -1157,21 +937,46 @@ impl NexusApp {
                 self.settings_or_journal_setup(ui, &status, Some((icon::WARNING, "Journal problem", &hint)));
                 return;
             }
-            Phase::Starting => return,
+            Phase::Starting => {
+                ui.vertical_centered(|ui| {
+                    ui.spinner();
+                    ui.label("Starting journal reader…");
+                });
+                return;
+            }
             Phase::Live => {}
         }
-        let model = self.core.model.read();
+        let model = self.core.model.clone();
+        let model = model.read();
+        // A journal switch after logic() needs a fresh objective, itinerary and Ask binding.
+        // Never render or checkpoint the previous commander's controls under the new identity.
+        if self.navigation_scope.is_some_and(|scope| scope != (model.source_generation(), model.active_generation())) {
+            ui.ctx().request_repaint();
+            ui.spinner();
+            return;
+        }
         let Some(gs) = model.active() else {
+            let session_started = !model.journal_session_start().is_zero();
             drop(model);
-            if self.page == Page::Logbook && !self.core.index.read().is_empty() {
-                self.page_header(ui, "Logbook", "No current commander");
+            let indexed = !self.core.index.read().is_empty();
+            if self.page == Page::Logbook && indexed {
+                self.workspace_heading(ui, "Logbook", "No current commander");
                 pages::logbook::show_without_commander(ui, &mut self.log, &self.core.index);
                 return;
             }
-            let hint = "Start Elite Dangerous: Praetorium picks everything up live. If the game runs on another computer, share its journal folder and pick it here.";
-            self.settings_or_journal_setup(ui, &status, Some((icon::USER, "No commander found", hint)));
+            let (title, hint) = if session_started && indexed {
+                ("Waiting for commander identity", "The latest journal has no active commander yet. Praetorium will update when the game records one. You can review earlier events in Logbook.")
+            } else {
+                ("No commander found", "Praetorium watches for a commander in your game journals. If the game runs on another computer, share its journal folder and pick it here.")
+            };
+            self.settings_or_journal_setup(ui, &status, Some((icon::USER, title, hint)));
             return;
         };
+        #[cfg(debug_assertions)]
+        if crate::launch::isolated() && self.overrides.journal_dir.is_some() {
+            pages::dashboard::ObjectiveReview::sync(&mut self.objective_review, ui.ctx(),
+                self.overrides.tab.as_deref(), &model, self.shot.is_some());
+        }
         let (title, mut subtitle) = page_heading(self.page, gs);
         if self.page == Page::Objectives
             && let Some(memory) = self.objectives.memory(&model)
@@ -1180,18 +985,36 @@ impl NexusApp {
             let scope = if memory.active == Some(objective.id) { "Active objective" } else { "Selected objective" };
             subtitle = format!("{scope} / {}", objective.draft.title);
         }
-        drop(model);
-        self.page_header(ui, &title, &subtitle);
-        let model = self.core.model.clone();
-        let model = model.read();
+        #[cfg(debug_assertions)]
+        if self.page == Page::Objectives && self.objective_review.is_some() {
+            subtitle = "Isolated objective review · read-only".into();
+        }
+        self.workspace_heading(ui, &title, &subtitle);
         self.sync_navigation_scope(&model);
-        let live = self.live_run() && game_live(true, status.last_live, model.active());
-        let Some(gs) = model.active() else { return };
+        let live = self.live_run() && game_live(true, status.last_live, Some(gs));
         // Whose unsold exobiology list a Clear on the Exobiology page clears, as the model keys its commanders.
         let cmdr_key = model.active.clone();
         let mut clear_exobio = None;
-        let scroll = !matches!(self.page, Page::Objectives | Page::Ask | Page::Exploration | Page::Logbook | Page::GalaxyMap | Page::Fleet | Page::Navigation | Page::Bindings | Page::Market);
+        let scroll = !matches!(self.page, Page::Dashboard | Page::Objectives | Page::Ask | Page::Exploration | Page::Logbook | Page::GalaxyMap | Page::Fleet | Page::Navigation | Page::Bindings | Page::Market);
+        #[cfg(debug_assertions)]
+        if crate::launch::isolated() && gs.cmdr.fid == "F2002A"
+            && gs.cmdr.name == "Mara Voss (Fixture)"
+            && let Some(n) = std::env::var("PRAETORIUM_ASK_FIXTURE").ok().and_then(|v| v.parse::<u8>().ok())
+        {
+            let id = egui::Id::new("ask-review-initialized");
+            if !ui.data(|d| d.get_temp::<bool>(id).unwrap_or_default()) {
+                ui.data_mut(|d| d.insert_temp(id, true));
+                if n == 14 { self.ask_ui.preview_context(); }
+                pages::dashboard::ask_review(ui, n, &mut self.board, &mut self.ask_ui.input, &mut self.assistant);
+            }
+        }
         let page = self.page;
+        let entered = ui.ctx().data_mut(|data| {
+            let key=egui::Id::new("last-workspace-scroll");
+            let prior=data.get_temp::<u8>(key);
+            data.insert_temp(key,page as u8);
+            prior!=Some(page as u8)
+        });
         let high_value = self.settings.high_value_threshold;
         let mut settings_changed = false;
         let mut map_action = None;
@@ -1202,44 +1025,379 @@ impl NexusApp {
         let mut carrier_action = None;
         let mut ask_submission = None;
         let route = if page == Page::GalaxyMap { pages::navigation::active_route(gs, self.nav.planned.as_ref()) } else { Vec::new() };
-        let shot_scroll = (page == Page::Dashboard && self.shot.is_some()).then(|| {
-            self.overrides.tab.as_deref()?.strip_prefix("scroll-")?.parse::<u16>().ok()
-        }).flatten();
-        let mut body = |ui: &mut Ui| match page {
+        let station_brief = if matches!(page, Page::Dashboard | Page::Navigation | Page::Objectives | Page::Market) {
+            let active = self.objectives.memory(&model).and_then(|m| m.current_mission(m.active?));
+            self.station_lookup.read(ui.ctx(), self.market.db.as_ref(),
+                (model.source_generation(), model.active_generation()), gs, active.as_ref(), live)
+        } else { None };
+        if page != Page::Dashboard && let Some(stop) = &station_brief
+            && stop.show(ui, self.market.db.is_some())
+        {
+            self.market_ui.inspect_stop(stop.market);
+            self.page = Page::Market;
+        }
+        let pending_review = self.objectives.memory(&model).and_then(|m|m.pending_plan.as_ref())
+            .is_some_and(|plan|plan.native || conversation_memory_enabled(&self.settings.ai,&self.objectives,&model));
+        if matches!(page, Page::Objectives | Page::Navigation) && pending_review
+            && ui.button("Review pending proposal in Ask").clicked() {
+            self.page = Page::Ask;
+        }
+        if matches!(page, Page::Navigation | Page::Exploration | Page::Exobiology | Page::Mining | Page::Market) {
+            if let Some(memory) = self.objectives.memory(&model)
+                && let Some(id) = memory.active
+            {
+                if let Some(view) = memory.current_mission(id) {
+                    if page == Page::Navigation {
+                        if let Some(link) = pages::navigation::mission_strip(ui, &view, &self.nav, gs.route_remaining().last().map(|h| h.star_system.as_str())) {
+                            match link {
+                                pages::navigation::MissionLink::Prepare(leg) => {
+                                    prepare_leg(&mut self.nav, self.objectives.local_memory(&model), &leg, &mut self.notices);
+                                }
+                                pages::navigation::MissionLink::Evidence => {
+                                    if !self.objective_ui.review_evidence(id) {
+                                        self.notices.push(objective_draft_notice());
+                                    }
+                                    self.page = Page::Objectives;
+                                }
+                            }
+                        }
+                    } else {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.strong(format!("Accepted mission / {}", view.status));
+                            if let Some(action) = view.action {
+                                ui.label(action);
+                            }
+                        });
+                    }
+                } else {
+                    if page == Page::Navigation
+                        && let Some(view) = memory.mission_view(id).filter(|v| v.historical)
+                    {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.strong(format!("Mission history / {}", view.status));
+                            ui.label(view.journal_summary());
+                            if ui.button("Review evidence").clicked() {
+                                if !self.objective_ui.review_evidence(id) {
+                                    self.notices.push(objective_draft_notice());
+                                }
+                                self.page = Page::Objectives;
+                            }
+                        });
+                    }
+                    if let Some(sale) = memory.pending_sale(id) {
+                        ui.label(sale);
+                    } else if let Some(plan) =
+                        self.objectives.plan_input(&model, live).and_then(|p| {
+                            p.with_searches(&self.exo.search_evidence)
+                                .recommendation(id)
+                        })
+                        && let Some(g) = pages::objectives::ObjectiveUi::proposal_guidance(&plan)
+                    {
+                        ui.label(format!(
+                            "Proposed · {} · {} · Review in Objectives",
+                            g.target, g.action
+                        ));
+                    }
+                }
+            }
+        }
+        // Retain only the reviewed station snapshot, scoped to the current model and visit.
+        type OutletReview = (u8, u64, String, bool);
+        let outlet_key = egui::Id::new(("dashboard-outlet", model.source_generation(), model.active_generation(),
+            &gs.cmdr.fid, &gs.cmdr.name, gs.session.start));
+        if let Some((target, market, text, dual)) = ui.ctx().data(|d| d.get_temp::<OutletReview>(outlet_key)) {
+            let mut close = target != page as u8;
+            if !close {
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(format!("Dashboard snapshot · station #{market}"));
+                    if dual && ui.button(if page == Page::Exobiology { "Cartography holdings" } else { "Biology holdings" }).clicked() {
+                        self.page = if page == Page::Exobiology {
+                            self.explo.inspect_sales(None);
+                            Page::Exploration
+                        } else {
+                            self.exo.inspect_sales(None);
+                            Page::Exobiology
+                        };
+                        ui.ctx().data_mut(|d| d.insert_temp(outlet_key, (self.page as u8, market, text.clone(), dual)));
+                    }
+                    if ui.button("Station market").clicked() {
+                        self.market_ui.inspect_stop(market);
+                        self.page = Page::Market;
+                    }
+                    close = ui.button("Dismiss").clicked();
+                });
+                ui.label(&text);
+                ui.separator();
+            }
+            if close { ui.ctx().data_mut(|d| d.remove::<OutletReview>(outlet_key)); }
+        }
+        let reveal = self.reveal_workspace.take() == Some(page);
+        let body = |ui: &mut Ui| match page {
             Page::Dashboard => {
                 let memory = self.objectives.memory(&model);
                 let active = memory.and_then(|memory| memory.objectives.iter().find(|objective| Some(objective.id) == memory.active));
-                if let Some(destination) = pages::dashboard::show(
-                    ui, gs, &self.settings.colonisation.hidden, active, memory, live,
-                    &mut self.dashboard_question, self.assistant.busy() || self.assistant.draining(),
-                    &self.game_media,
-                ) {
+                use pages::dashboard::{Access, Context};
+                let access = if !self.objectives.is_bound(&model) { Access::Unbound }
+                    else if self.objectives.issue().is_some() { Access::Unavailable }
+                    else if self.objectives.busy() || memory.is_none() { Access::Loading }
+                    else if self.objectives.read_only_notice().is_some() { Access::ReadOnly }
+                    else { Access::Editable };
+                let shared = active.and_then(|o| {
+                    if memory?.has_current_mission(o.id) { return None; }
+                    self.objectives.plan_input(&model,live)?.with_searches(&self.exo.search_evidence).recommendation(o.id)
+                });
+                let proposal = shared.as_ref();
+                let mut guidance = shared.as_deref().and_then(pages::objectives::ObjectiveUi::proposal_guidance);
+                if let (Some(g), Some(goal)) = (&mut guidance, active)
+                    && let Some(change) = self.objectives.plan_input(&model, live)
+                        .and_then(|p| p.with_searches(&self.exo.search_evidence).proposal_change(goal.id))
+                {
+                    g.reason = format!("{change} {}", g.reason);
+                }
+                // Read under the same model guard as the rest of this frame.
+                let source = self.core.status.read().cockpit.view(
+                    &model,
+                    live,
+                    self.game_process.running(),
+                    nexus_journal::Timestamp::now(),
+                );
+                crate::cockpit_trace::display(&source);
+                let context = Context { access, guidance, source };
+                #[cfg(debug_assertions)]
+                let context = if self.shot.is_some() && crate::launch::isolated() {
+                    pages::dashboard::preview_panel(ui.ctx(), self.overrides.tab.as_deref());
+                    if self.overrides.tab.as_deref() == Some("dashboard-r12-combat") {
+                        self.board.preview_thread();
+                        if self.ask_ui.input.is_empty() {
+                            self.ask_ui.input = "Which warnings are current?\nWhat did the cockpit report?\nKeep retained data separate.".into();
+                        }
+                    }
+                    pages::dashboard::preview(context, self.overrides.tab.as_deref().map(|v| if v == "dashboard-r12-combat" { "dashboard-r4-warning" } else { v }), &mut self.ask_ui.input)
+                } else { context };
+                #[cfg(debug_assertions)]
+                let (memory, proposal, context) = if let Some(review) = &self.objective_review {
+                    let guidance = review.plan.as_deref().and_then(pages::objectives::ObjectiveUi::proposal_guidance);
+                    (Some(&review.memory), review.plan.as_ref(), Context { access: review.access(), guidance, ..context })
+                } else { (memory, proposal, context) };
+                #[cfg(debug_assertions)]
+                if crate::launch::isolated() && self.shot.is_none() && access == Access::Editable
+                    && self.overrides.tab.as_deref() == Some("dashboard-r12-objective-none")
+                    && memory.is_some_and(|m| m.objectives.is_empty()) {
+                    ui.data_mut(|d| {
+                        let key = egui::Id::new("objective-empty-ready");
+                        if d.get_temp::<bool>(key).is_none() {
+                            d.insert_temp(key, true);
+                            d.insert_temp(egui::Id::new("objective-review-ready"), true);
+                        }
+                    });
+                }
+                let previous = self.settings.dashboard.clone();
+                self.board.pending_review = pending_review;
+                self.board.sidebar_collapsed = self.appearance.collapsed;
+                let mut connections = self.service_records(&model, live, &status, self.shell_colors(ui.ctx()));
+                connections.station = station_brief.clone();
+                let destination = pages::dashboard::render(
+                    ui,
+                    pages::dashboard::DashboardData {
+                        gs, hidden_depots: &self.settings.colonisation.hidden, memory, live,
+                        media: &self.game_media, planned: self.nav.planned.as_ref(),
+                    },
+                    &mut self.ask_ui.input, context, &mut self.board, &mut self.settings.dashboard,
+                    &mut self.assistant, proposal, connections,
+                );
+                if std::mem::take(&mut self.board.reset_navigation_groups) {
+                    self.closed_nav_groups.clear();
+                } else if previous.favorites != self.settings.dashboard.favorites
+                    || previous.about_pinned != self.settings.dashboard.about_pinned
+                {
+                    self.closed_nav_groups.remove(shell::PINNED);
+                }
+                if previous != self.settings.dashboard { self.settings_dirty = Some(Instant::now()); }
+                self.appearance.collapsed = self.board.sidebar_collapsed.take();
+                if let Some(destination) = destination {
                     match destination {
+                        pages::dashboard::Action::Create | pages::dashboard::Action::Open(Page::Objectives) => {
+                            self.objective_ui.dashboard_entry(matches!(destination, pages::dashboard::Action::Create) && access == Access::Editable);
+                            self.page = Page::Objectives;
+                        }
+                        pages::dashboard::Action::CombatClaims(bond) => self.inspect_claims(bond),
+                        pages::dashboard::Action::Receipt(page, at, amount) => {
+                            match page {
+                                Page::Exploration => self.explo.inspect_sales(Some((at, amount))),
+                                Page::Exobiology => self.exo.inspect_sales(Some((at, amount))),
+                                _ => {}
+                            }
+                            self.reveal_workspace = Some(page);
+                            self.page = page;
+                        }
+                        pages::dashboard::Action::Outlet(page, market, text, dual) => {
+                            ui.ctx().data_mut(|d| d.insert_temp(outlet_key, (page as u8, market, text, dual)));
+                            match page {
+                                Page::Exploration => self.explo.inspect_sales(None),
+                                Page::Exobiology => self.exo.inspect_sales(None),
+                                Page::Fleet => self.fleet.inspect_active(),
+                                _ => {}
+                            }
+                            self.reveal_workspace = Some(page);
+                            self.page = page;
+                        }
+                        pages::dashboard::Action::Holdings(page) => self.inspect_holdings(page),
+                        pages::dashboard::Action::Open(Page::Fleet) => self.inspect_holdings(Page::Fleet),
+                        pages::dashboard::Action::Open(Page::Logbook) => {
+                            self.log.inspect_history(false);
+                            self.page = Page::Logbook;
+                        }
+                        pages::dashboard::Action::SurveyBody(address, id) => {
+                            self.explo.inspect_body(address, id);
+                            self.page = Page::Exploration;
+                        }
+                        pages::dashboard::Action::SampleRecord(address, id, sample) => {
+                            self.exo.inspect_sample(gs, address, id, sample);
+                            self.page = Page::Exobiology;
+                        }
+                        pages::dashboard::Action::SampleBody(address, id) => {
+                            self.exo.inspect_body(gs, address, id);
+                            self.page = Page::Exobiology;
+                        }
+                        pages::dashboard::Action::Resource(symbol) => {
+                            self.mining_ui.inspect_resource(symbol);
+                            self.page = Page::Mining;
+                        }
+                        pages::dashboard::Action::ReviewDestination(system) => {
+                            self.nav.prepare_destination(&system);
+                            self.page = Page::Navigation;
+                        }
+                        pages::dashboard::Action::ReviewRing(address, system, ring, commodity) => {
+                            self.mining_ui.inspect_ring(gs, address, system, ring, commodity);
+                            self.page = Page::Mining;
+                        }
+                        pages::dashboard::Action::MarketGood(market, good) => {
+                            self.market_ui.inspect_good(market, good);
+                            self.page = Page::Market;
+                        }
+                        pages::dashboard::Action::InspectNavigation(target) => {
+                            self.nav.reveal = Some(target);
+                            self.page = Page::Navigation;
+                        }
+                        pages::dashboard::Action::Open(Page::Navigation) => {
+                            self.nav.reveal = Some(pages::navigation::Reveal::Itinerary);
+                            self.page = Page::Navigation;
+                        }
+                        pages::dashboard::Action::MissionEvidence => {
+                            if let Some(id) = memory.and_then(|m| m.active)
+                                && !self.objective_ui.review_evidence(id)
+                            {
+                                self.notices.push(objective_draft_notice());
+                            }
+                            self.page = Page::Objectives;
+                        }
+                        pages::dashboard::Action::LegalRecords => {
+                            self.log.inspect_legal();
+                            self.page = Page::Logbook;
+                        }
+                        pages::dashboard::Action::InspectStop => {
+                            if let Some(stop) = station_brief {
+                                self.market_ui.inspect_stop(stop.market);
+                                self.page = Page::Market;
+                            }
+                        }
+                        pages::dashboard::Action::PrepareLeg(leg) => {
+                            if prepare_leg(&mut self.nav, self.objectives.local_memory(&model), &leg, &mut self.notices) {
+                                self.page = Page::Navigation;
+                            }
+                        }
                         pages::dashboard::Action::Open(destination) => self.page = destination,
                         pages::dashboard::Action::Ask(question) => {
                             use crate::assistant::mission::Target;
-                            let target = active.map_or(Target::Ask, |objective| Target::Objectives(Some(objective.id)));
+                            let discussing_pending =
+                                pending_review && self.assistant.discusses_plan(&question);
+                            let target = active
+                                .filter(|_| !self.board.general && !discussing_pending)
+                                .map_or(Target::Ask, |objective| {
+                                    Target::Objectives(Some(objective.id))
+                                });
                             ask_submission = Some((question, false, target));
-                            self.page = Page::Ask;
+                        }
+                        pages::dashboard::Action::JournalSettings => {
+                            self.settings_ui.show_journal(ui.ctx());
+                            self.page = Page::Settings;
+                        }
+                        pages::dashboard::Action::VoiceSettings => {
+                            self.settings_ui.show_voice(ui.ctx());
+                            self.page = Page::Settings;
+                        }
+                        pages::dashboard::Action::Voice | pages::dashboard::Action::Context => {}
+                        pages::dashboard::Action::Preview(id, choice) => {
+                            if self.objective_ui.has_draft() {
+                                self.notices.push(crate::notices::Notice {
+                                    title: "Objectives draft preserved", text: "Finish or discard the existing draft in Objectives before reviewing another candidate.".into(),
+                                    closable: true, action: None,
+                                });
+                            } else if let Some(input) = self.objectives.plan_input(&model, live).map(|p| p.with_searches(&self.exo.search_evidence))
+                                && let Some(current) = input.recommendation(id)
+                                && input.is_current(&current) && input.mission_choices(&current).contains(&choice)
+                                && memory.is_some_and(|m| m.active == Some(id) && m.mission_available() && !m.has_current_mission(id))
+                            {
+                                self.objective_ui.preview_candidate(id, choice);
+                                self.page = Page::Objectives;
+                            } else {
+                                self.notices.push(crate::notices::Notice {
+                                    title: "Mission preview unavailable", text: "The selected evidence changed. Review current alternatives again.".into(),
+                                    closable: true, action: None,
+                                });
+                            }
+                        }
+                        pages::dashboard::Action::Review(id) => {
+                            if memory.is_some_and(|m| m.objective(id).is_some()) {
+                                if self.objective_ui.has_draft() {
+                                    self.notices.push(objective_draft_notice());
+                                } else {
+                                    self.objective_ui.select_for_review(id);
+                                }
+                                self.page = Page::Objectives;
+                            }
                         }
                         pages::dashboard::Action::OpenConversation => {
-                            self.objective_ui.show_active_conversation();
-                            self.narrow_conversation = true;
+                            if self.objective_ui.has_draft() {
+                                self.notices.push(objective_draft_notice());
+                            } else {
+                                self.objective_ui.show_active_conversation();
+                            }
                             self.page = Page::Objectives;
                         }
                     }
                 }
             }
             Page::Objectives => {
+                #[cfg(debug_assertions)]
+                if let Some(review) = &self.objective_review {
+                    egui::ScrollArea::vertical().id_salt("objective-review").show(ui, |ui| {
+                        if ui.button("Back to Dashboard").clicked() { self.page = Page::Dashboard; }
+                        pages::objectives::show_review(ui, &mut self.objective_ui, &review.memory, &model);
+                    });
+                    return;
+                }
                 let memory = self.objectives.memory(&model);
                 let objective = memory.and_then(|memory| self.objective_ui.conversation_objective(memory));
                 let objective_id = objective.map(|objective| objective.id);
+                if let Some(memory) = memory
+                    && let Some(id) = memory
+                        .active
+                        .filter(|id| objective.is_some_and(|o| o.id == *id))
+                    && let Some(leg) = memory.current_mission(id).and_then(|v| v.leg)
+                    && ui
+                        .button(format!("Prepare Navigation / {}", leg.system))
+                        .clicked()
+                    && prepare_leg(&mut self.nav, self.objectives.local_memory(&model), &leg, &mut self.notices)
+                {
+                    self.page = Page::Navigation;
+                }
                 let inspector = widgets::inspector_limit(ui.available_width(), 580.0, 420.0, 600.0);
                 let narrow = inspector.is_none();
                 if narrow {
                     ui.horizontal_wrapped(|ui| {
-                        ui.selectable_value(&mut self.narrow_conversation, false, "Mission");
-                        ui.selectable_value(&mut self.narrow_conversation, true, "Conversation");
+                        ui.selectable_value(&mut self.objective_ui.narrow_conversation, false, "Mission");
+                        ui.selectable_value(&mut self.objective_ui.narrow_conversation, true, "Conversation");
                         if let Some(objective) = objective {
                             widgets::footnote(ui, &objective.draft.title);
                         }
@@ -1250,7 +1408,7 @@ impl NexusApp {
                         self.objective_ui.conversation_hidden = !self.objective_ui.conversation_hidden;
                     }
                 }
-                if if narrow { self.narrow_conversation } else { !self.objective_ui.conversation_hidden } {
+                if if narrow { self.objective_ui.narrow_conversation } else { !self.objective_ui.conversation_hidden } {
                     let conversation = |ui: &mut Ui| {
                         ui.scope_builder(egui::UiBuilder::new().id(egui::Id::new("objectives-conversation")), |ui| {
                             ui.set_height(ui.available_height());
@@ -1289,6 +1447,9 @@ impl NexusApp {
                 }
                 let mut mission_scroll = egui::ScrollArea::vertical().id_salt(("page", page as u8))
                     .auto_shrink([false, false]);
+                if std::mem::take(&mut self.objective_ui.reset_scroll) {
+                    mission_scroll = mission_scroll.vertical_scroll_offset(0.);
+                }
                 if self.shot.is_some() && self.overrides.tab.as_deref() == Some("r3-rewards") {
                     mission_scroll = mission_scroll.vertical_scroll_offset(440.0);
                 }
@@ -1315,15 +1476,17 @@ impl NexusApp {
             Page::Exobiology => match pages::exobio::show(ui, gs, &mut self.exo, &self.spansh, self.rt.handle(), self.market.db.as_ref()) {
                 Some(pages::exobio::ExoAction::PlotTo(s)) => map_action = Some(pages::galaxy_map::MapAction::PlotTo(s)),
                 Some(pages::exobio::ExoAction::Follow(r)) => follow = Some(r),
-                Some(pages::exobio::ExoAction::ClearUnsold(upto)) => clear_exobio = Some(upto),
+                Some(pages::exobio::ExoAction::ClearUnsold(upto)) => {
+                    clear_exobio = Some((upto, model.source_generation(), model.active_generation(), pages::exobio::clear_identity(&gs.exobio)));
+                }
                 None => {}
             },
             Page::GalaxyMap => map_action = pages::galaxy_map::show(ui, gs, &mut self.map, &route),
             Page::Mining => {
                 // Where to mine plans towards the end of the active route when no destination is typed.
                 let route_end = match &self.nav.planned {
-                    Some(p) => p.waypoints.last().map(|w| w.system.clone()),
-                    None => gs.route_remaining().last().map(|h| h.star_system.clone()),
+                    Some(p) if !p.complete() => p.remaining().last().map(|w| w.system.clone()),
+                    _ => gs.route_remaining().last().map(|h| h.star_system.clone()),
                 };
                 let (changed, action, route) = pages::mining::show(ui, gs, &mut self.settings.mining, &mut self.mining_ui, &self.spansh, self.rt.handle(), route_end.as_deref());
                 settings_changed |= changed;
@@ -1339,30 +1502,62 @@ impl NexusApp {
                 let navigation = crate::assistant::RouteContext::capture(&model, self.nav.route_revision);
                 let now = Instant::now();
                 let memory_enabled = conversation_memory_enabled(&self.settings.ai, &self.objectives, &model);
-                if let Some((offer, from_commander)) = self.assistant.objective_offer(&model, now)
-                    && (from_commander || memory_enabled)
-                {
-                    let ready = self.objectives.read_only_notice().is_none()
-                        && self.objectives.local_snapshot(&model).is_some();
-                    if let Some(accept) = pages::objectives::confirm_offer(ui, offer, ready, from_commander) {
-                        use crate::objectives::Command;
-                        let draft = offer.draft.clone();
-                        let command = if from_commander {
-                            accept.then_some(Command::CreateActive(draft))
-                        } else {
-                            Some(Command::DecideProposal { draft, accept })
-                        };
-                        if command.is_none_or(|command| self.objectives.submit(command, &self.core.model, &model)) {
-                            self.assistant.dismiss_objective_offer();
-                            if !from_commander {
-                                self.objective_ui.proposal_submitted(accept);
-                            }
-                            if accept || !from_commander {
-                                self.page = Page::Objectives;
-                            }
+                if self.assistant.pending_trip() && self.assistant.alternative.is_none() {
+                    let snapshot = self.objectives.local_snapshot(&model).filter(|(m,_)|
+                        self.objectives.can_approve_trip() && m.pending_plan == self.assistant.objective_offer);
+                    let decision = egui::CollapsingHeader::new("Pending mission / Review trip")
+                        .id_salt(("trip", model.source_generation(), model.active_generation()))
+                        .show(ui, |ui| {
+                        self.assistant.trip_controls(ui, &model, live, snapshot, &mut self.ask_ui.input)
+                    }).body_returned.flatten();
+                    if let Some(command) = decision && snapshot.is_some() {
+                        let accept = matches!(command, crate::objectives::Command::ApproveIncomeTrip {..});
+                        if self.objectives.submit(command, &self.core.model, &model) && accept {
+                            self.assistant.trip_submitted();
+                            self.page = Page::Objectives;
                         }
                     }
-                    ui.ctx().request_repaint_after(Duration::from_secs(1));
+                } else if let Some(plan) = self.assistant.objective_offer.as_ref()
+                    && (plan.native || memory_enabled)
+                {
+                    let ready = self.objectives.read_only_notice().is_none()
+                        && self.objectives.local_memory(&model).is_some_and(|m|m.pending_plan.as_ref()==Some(plan));
+                    let alternative = self.assistant.alternative.as_deref().filter(|p|p.native || memory_enabled);
+                    let action = pages::objectives::pending_review(ui, plan, alternative, ready, &model);
+                    use pages::objectives::PlanAction;
+                    use crate::objectives::Command;
+                    match action {
+                        Some(PlanAction::Fleet) => {
+                            if let Some(order) = &plan.offer.draft.fitting {
+                                self.fleet.review_order(order,gs);
+                                self.page = Page::Fleet;
+                            }
+                        }
+                        Some(PlanAction::Modify) => {
+                            if self.ask_ui.input.is_empty() {
+                                self.ask_ui.input = format!("Suggest changes to this proposal ({}) ", plan.offer.draft.title);
+                            }
+                        }
+                        Some(PlanAction::Replace) => {
+                            if let Some(next) = alternative {
+                                self.objectives.submit(Command::StagePlan(Box::new(next.clone())), &self.core.model, &model);
+                            }
+                        }
+                        Some(PlanAction::Keep) => self.assistant.alternative = None,
+                        Some(PlanAction::Decide(accept)) => {
+                            let native = plan.native;
+                            let command = Command::ResolvePlan { expected: plan.clone(), accept };
+                            if self.objectives.submit(command, &self.core.model, &model) {
+                                // Keep the review until the worker commits the decision.
+                                self.assistant.retire_objective_context();
+                                if !native { self.objective_ui.proposal_submitted(accept); }
+                                if accept || !native { self.page = Page::Objectives; }
+                            } else {
+                                self.objective_ui.submission_failed();
+                            }
+                        }
+                        None => {}
+                    }
                 }
                 if let Some(route) = self.assistant.route_proposal(navigation.as_ref(), now) {
                     if let Some(accept) = pages::ask::confirm_route(ui, route)
@@ -1373,24 +1568,50 @@ impl NexusApp {
                     }
                     ui.ctx().request_repaint_after(Duration::from_secs(1));
                 }
-                match pages::ask::show(ui, &mut self.assistant, &mut self.ask_ui, &mut self.settings.ai, &self.game_media) {
+                let objective = self.objectives.memory(&model)
+                    .and_then(|m| m.active.and_then(|id| m.objective(id)))
+                    .map(|o| (o.id, o.draft.title.as_str()));
+                if self.ask_ui.context_open {
+                    let source = status.cockpit.view(&model, live, self.game_process.running(), nexus_journal::Timestamp::now());
+                    let links = self.service_records(&model, live, &status, self.shell_colors(ui.ctx()));
+                    self.ask_ui.dashboard_records = Some(self.board.ask_records(
+                        gs, &source, live, &links, self.objectives.memory(&model),
+                    ));
+                }
+                self.ask_ui.spoken_alerts = self.settings.tts_enabled;
+                match pages::ask::show(ui, &mut self.assistant, &mut self.ask_ui, &mut self.settings.ai,
+                    &self.game_media, gs, objective, self.nav.planned.as_ref()) {
                     pages::ask::AskAction::Ask { question, allow_expanded } => {
                         ask_submission = Some((question, allow_expanded, crate::assistant::mission::Target::Ask));
                     }
                     pages::ask::AskAction::Presentation(crate::presentation::Action::OpenObjective(id)) => {
-                        if self.objectives.memory(&model).is_some_and(|memory| memory.objective(id).is_some()) {
+                        if self.objective_ui.has_draft() {
+                            self.notices.push(crate::notices::Notice {
+                                title: "Objectives draft preserved",
+                                text: "Finish or discard the existing draft in Objectives before switching.".into(),
+                                closable: true, action: None,
+                            });
+                        } else if self
+                            .objectives
+                            .memory(&model)
+                            .is_some_and(|memory| memory.objective(id).is_some())
+                        {
                             self.objective_ui.select_for_review(id);
-                            self.objective_ui.conversation_hidden = false;
-                            self.narrow_conversation = false;
                             self.page = Page::Objectives;
                         }
                     }
                     pages::ask::AskAction::SettingsChanged => {
                         if self.assistant.sync_scope(&self.settings.ai, &model) {
-                            self.ask_ui.input.clear();                            self.dashboard_question.clear();
+                            self.ask_ui.retire_draft(ui.ctx());
+                            self.board = Default::default();
                         }
                         settings_changed = true;
                     }
+                    pages::ask::AskAction::VoiceSettings => {
+                        self.settings_ui.show_voice(ui.ctx());
+                        self.page = Page::Settings;
+                    }
+                    pages::ask::AskAction::Dashboard => self.page = Page::Dashboard,
                     pages::ask::AskAction::SetupDone => self.save_settings(),
                     pages::ask::AskAction::None => {}
                 }
@@ -1402,13 +1623,50 @@ impl NexusApp {
             }
             Page::Engineering => {
                 let sources = pages::where_to_get::Sources { db: self.market.db.as_ref(), spansh: &self.spansh, rt: self.rt.handle() };
+                let mut refit_goto=None;
+                if let Some((memory,_))=self.objectives.local_snapshot(&model)
+                    && let Some(order)=memory.active.and_then(|id|memory.objective(id)).and_then(|obj|obj.draft.fitting.as_ref())
+                    && order.journey.is_some(){
+                    ui.collapsing("Active refit",|ui|{
+                        egui::ScrollArea::vertical().max_height(165.).show(ui,|ui|{
+                            if let Some(text)=order.itinerary(gs){ui.label(text);}
+                            for (symbol,n) in order.shortages(gs) {
+                                ui.push_id(("refit",&symbol),|ui|{
+                                    ui.horizontal_wrapped(|ui|{
+                                        ui.label(format!("{} × {n}",nexus_data::materials::display_name(&symbol)));
+                                        self.eng.get_list.button(ui,&symbol);
+                                    });
+                                    if self.eng.get_list.is_open(&symbol){
+                                        refit_goto=self.eng.get_list.panel(ui,gs,&sources,&symbol);
+                                    }
+                                });
+                            }
+                            if ui.button("Review equipment and routes").clicked(){
+                                self.fleet.review_order(order,gs);
+                                self.page=Page::Fleet;
+                            }
+                        });
+                    });
+                }
                 let (changed, goto) = pages::engineering::show(ui, gs, &mut self.eng, &mut self.settings.wishlist, &mut self.settings.engineering, &sources);
                 settings_changed |= changed;
-                market_goto = goto;
+                market_goto = refit_goto.or(goto);
             }
             Page::Fleet => {
-                if let Some(pages::fleet::FleetAction::PlotTo(s)) = pages::fleet::show(ui, gs, &mut self.fleet, &self.game_media, &self.spansh, self.rt.handle()) {
-                    map_action = Some(pages::galaxy_map::MapAction::PlotTo(s));
+                if let Some((memory,_))=self.objectives.local_snapshot(&model)
+                    && let Some(order)=memory.active.and_then(|id|memory.objective(id)).and_then(|obj|obj.draft.fitting.as_ref())
+                    && ui.button("Review purchases for active fitting objective").clicked(){
+                    self.fleet.review_order(order,gs);
+                }
+                self.fleet.update_traders(ui,gs,self.market.db.as_ref());
+                if let Some(action) = pages::fleet::show(ui, gs, &mut self.fleet, &self.game_media, &self.spansh, self.rt.handle()) {
+                    match action {
+                        pages::fleet::FleetAction::PlotTo(s) => map_action = Some(pages::galaxy_map::MapAction::PlotTo(s)),
+                        pages::fleet::FleetAction::Workshop(s, order) => {
+                            self.nav.prepare_workshop(&s,order);
+                            self.page = Page::Navigation;
+                        }
+                    }
                 }
             }
             Page::Missions => {
@@ -1418,21 +1676,31 @@ impl NexusApp {
                 market_goto = goto;
             }
             Page::Combat => {
-                let feed = self.market.eddn_reception(self.settings.accounts.eddn_listen, crate::launch::isolated());
-                if let Some(pages::combat::CombatAction::PlotTo(s)) = pages::combat::show(ui, gs, self.market.db.as_ref(), feed, &mut self.combat) {
-                    map_action = Some(pages::galaxy_map::MapAction::PlotTo(s));
+                let feed = self.market.eddn_reception(self.settings.accounts.eddn_listen, crate::launch::local_only());
+                match pages::combat::show(ui, gs, self.market.db.as_ref(), feed, &mut self.combat) {
+                    Some(pages::combat::CombatAction::PlotTo(s)) => map_action = Some(pages::galaxy_map::MapAction::PlotTo(s)),
+                    Some(pages::combat::CombatAction::ReviewLoadout) => {
+                        self.fleet.review_combat(gs);
+                        self.page = Page::Fleet;
+                    }
+                    None => {}
                 }
             }
             Page::Bgs => settings_changed |= pages::bgs::show(ui, gs, &mut self.settings.bgs),
             Page::Logbook => pages::logbook::show(ui, gs, &mut self.log, &self.core.index),
-            Page::Statistics => pages::stats::show(ui, gs),
+            Page::Statistics => pages::stats::show_scoped(ui, gs, (model.source_generation(), model.active_generation())),
             Page::Settings | Page::Accounts => {}
             Page::Navigation => {
-                settings_changed |=
-                    pages::navigation::show(ui, gs, &mut self.nav, &mut self.settings.auto_copy_next_system, &mut self.settings.carrier, &self.spansh, self.market.db.as_ref(), self.rt.handle())
+                let source = status.cockpit.view(&model, live, self.game_process.running(), nexus_journal::Timestamp::now());
+                self.nav.refill.overheating = pages::dashboard::navigation_heat(&source);
+                self.nav.refill.sample = pages::dashboard::navigation_fuel(gs, &source, live);
+                settings_changed |= pages::navigation::show(ui, gs, &mut self.nav, &mut self.settings.auto_copy_next_system, &mut self.settings.carrier, &self.spansh, self.market.db.as_ref(), self.rt.handle())
             }
-            Page::Bindings | Page::Hud if crate::launch::isolated() => {
-                widgets::footnote(ui, "Game files are unavailable in an isolated run.");
+            Page::Bindings | Page::Hud if crate::launch::isolated() || crate::launch::tracing_cockpit() => {
+                widgets::footnote(ui, "Game files are unavailable during replay or diagnostics.");
+            }
+            Page::Hud if crate::launch::offline() => {
+                pages::hud::offline_preview(ui, &mut self.hud);
             }
             Page::Bindings => settings_changed |= pages::bindings::show(ui, &mut self.binds, &self.data_dir, &mut self.settings.game_dir),
             Page::Hud => {
@@ -1442,6 +1710,12 @@ impl NexusApp {
                 settings_changed |= pages::hud::show(ui, &mut self.hud, &mut s.hud_themes, &mut s.game_dir, !gs.game_stopped(), (&gs.cmdr.game_version, &gs.cmdr.game_build), self.rt.handle());
             }
             Page::Market => {
+                if self.market_ui.tab == pages::market::Tab::Database {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.link("EDDN outbound · Accounts & Sync").clicked() { self.page = Page::Accounts; }
+                        ui.small("Review consent, queue, failures and gateway receipts separately.");
+                    });
+                }
                 settings_changed |= pages::market::show(ui, gs, &mut self.market, &mut self.market_ui, self.rt.handle(), &mut self.settings.price_watches);
                 // A planned trade run becomes the active route.
                 if let Some(r) = self.market_ui.follow.take() {
@@ -1457,10 +1731,8 @@ impl NexusApp {
             }
         };
         if scroll {
-            let mut area = egui::ScrollArea::vertical().id_salt(("page", page as u8)).auto_shrink([false, false]);
-            if let Some(offset) = shot_scroll {
-                area = area.vertical_scroll_offset(f32::from(offset));
-            }
+            let area = egui::ScrollArea::vertical().id_salt(("page", page as u8)).auto_shrink([false, false]);
+            let area=if reveal || (entered && matches!(page,Page::Hud|Page::Carrier)) {area.vertical_scroll_offset(0.)}else{area};
             area.show(ui, |ui| body(ui));
         } else {
             body(ui);
@@ -1484,32 +1756,48 @@ impl NexusApp {
             let context = conversation_context(&self.objectives, &model, live, &self.exo.search_evidence);
             self.assistant.sync_scope(ai, &model);
             self.assistant.retire_stale_mission(context, target);
-            self.assistant.submit_conversation(question, target, context, |assistant, question, mission| {
-                let caller = crate::ai_tools::Caller::for_provider(ai.provider);
-                let mut tools = agent_tools(&self.core, self.market.db.clone(), self.rt.handle(), &self.spansh);
-                tools.caller = caller;
-                tools.budget = caller.budget();
-                tools.frontier = (caller == crate::ai_tools::Caller::LocalAsk).then(|| self.frontier.cache());
-                let navigation = crate::assistant::RouteContext::capture(&model, self.nav.route_revision);
-                let mission_question = mission.is_some() || matches!(target, crate::assistant::mission::Target::Objectives(_));
-                assistant.ask(question, ai, allow_expanded, tools, &model, navigation, mission_question, || {
-                    if !conversation_memory_enabled(ai, &self.objectives, &model) {
-                        return None;
-                    }
-                    match mission {
-                        Some(id) => self.objectives.local_memory(&model).and_then(|_| context.shared_memory(id)),
-                        None if mission_question => None,
-                        None => Some(self.objectives.ask_memory(&model)),
-                    }
-                }, ui.ctx());
-            });
+            let owner = model.active().filter(|_| model.verified_fid().is_some()).map_or("", |g| g.cmdr.name.as_str());
+            let version = model.active().map(|g| g.cmdr.game_version.as_str());
+            if let Some(answer) = self.sync.reporting_answer(&question, owner, &self.settings.accounts, live && !owner.is_empty(), version) {
+                self.assistant.record_native(&question, answer, Vec::new(), Instant::now());
+            } else {
+                self.assistant.submit_conversation(question, target, context, |assistant, question, mission| {
+                    let caller = crate::ai_tools::Caller::for_provider(ai.provider);
+                    let mut tools = agent_tools(&self.core, self.market.db.clone(), self.rt.handle(), &self.spansh);
+                    tools.caller = caller;
+                    tools.budget = caller.budget();
+                    tools.frontier = (caller == crate::ai_tools::Caller::LocalAsk).then(|| self.frontier.cache());
+                    let navigation = crate::assistant::RouteContext::capture(&model, self.nav.route_revision);
+                    let mission_question = mission.is_some() || matches!(target, crate::assistant::mission::Target::Objectives(_));
+                    assistant.ask(question, ai, allow_expanded, tools, &model, navigation, mission_question, || {
+                        if !conversation_memory_enabled(ai, &self.objectives, &model) {
+                            return None;
+                        }
+                        match mission {
+                            Some(id) => self.objectives.local_memory(&model).and_then(|_| context.shared_memory(id)),
+                            None if mission_question => None,
+                            None => Some(self.objectives.ask_memory(&model)),
+                        }
+                    }, ui.ctx());
+                });
+            }
+            // R12 keeps ordinary conversation inline. Objective confirmation
+            // still lives in Ask. Only a newly generated proposal should redirect navigation.
+            if self.page == Page::Dashboard
+                && self.assistant.new_native_plan()
+            {
+                self.page = Page::Ask;
+            }
         }
         if let Some(pages::galaxy_map::MapAction::PlotTo(system)) = map_action {
-            self.nav.to = system;
-            self.nav.pick(pages::navigation::Planner::Exact);
+            self.nav.prepare_destination(&system);
             self.page = Page::Navigation;
         }
         match carrier_action {
+            Some(pages::carrier::CarrierAction::Review(system)) => {
+                self.nav.prepare_destination(&system);
+                self.page = Page::Navigation;
+            }
             Some(pages::carrier::CarrierAction::RouteShipTo(system)) => {
                 self.nav.route_ship_to(&system);
                 self.page = Page::Navigation;
@@ -1521,7 +1809,8 @@ impl NexusApp {
             None => {}
         }
         // A route explicitly picked on a page becomes the active Praetorium route.
-        if let Some(route) = follow {
+        if let Some(mut route) = follow {
+            route.advance_for(gs);
             self.nav.set_planned(Some(route));
             self.nav.pick(pages::navigation::Planner::InGame);
             self.page = Page::Navigation;
@@ -1532,10 +1821,18 @@ impl NexusApp {
             self.page = Page::Market;
         }
         // Clear list: the list empties at once, and settings.json keeps how far, for the next time the journals are read.
-        if let (Some(upto), Some(cmdr)) = (clear_exobio, cmdr_key) {
-            self.core.model.write().clear_exobio_unsold(&cmdr, upto);
-            self.settings.exobio.clear(&cmdr, upto);
-            settings_changed = true;
+        if let (Some((upto, source, generation, reviewed)), Some(cmdr)) = (clear_exobio, cmdr_key) {
+            let mut model = self.core.model.write();
+            if model.source_generation() == source && model.active_generation() == generation
+                && model.active.as_ref() == Some(&cmdr)
+                && model.active().is_some_and(|gs| pages::exobio::clear_identity(&gs.exobio) == reviewed)
+            {
+                model.clear_exobio_unsold(&cmdr, upto);
+                self.settings.exobio.clear(&cmdr, upto);
+                settings_changed = true;
+            } else {
+                self.exo.clear_changed = true;
+            }
         }
         match self.nav.goto.take() {
             Some(pages::navigation::Goto::Exploration) => {
@@ -1560,31 +1857,43 @@ impl NexusApp {
         } else {
             (None, None)
         };
-        let commander_ready = name.is_some();
-        let isolated = crate::launch::isolated();
+        let commander_ready = name.is_some() && self.objectives.ask_scope(&self.core.model.read()).is_some();
+        let isolated = crate::launch::local_only();
         let status = pages::accounts::StatusView {
+            receipts: crate::sync::UploadService::ALL.map(|s| self.sync.receipts(s, name.as_deref().unwrap_or(""), None)),
             eddn_reception: self.market.eddn_reception(self.settings.accounts.eddn_listen, isolated),
-            eddn_feed: if commander_ready { self.market.feed_summary().map(|(_, line)| line) } else { None },
+            eddn_feed: self.market.feed_summary().map(|(_, line)| line),
             uplink: if commander_ready { self.sync.status() } else { Default::default() },
             commander_ready,
-            live_upload_source: commander_ready && self.overrides.journal_dir.is_none() && self.shot.is_none(),
+            live_upload_source: !isolated && commander_ready && self.overrides.journal_dir.is_none() && self.shot.is_none(),
             journal_version,
         };
         let frontier_preview = self.shot.is_some() && self.overrides.tab.as_deref() == Some("r5-frontier");
-        self.page_header(ui, "Accounts & Sync", "Frontier connection, market reception and sharing preferences");
+        self.workspace_heading(ui, "Accounts & Sync", "Frontier connection, market reception and sharing preferences");
         let changed = egui::ScrollArea::vertical().id_salt(("page", Page::Accounts as u8)).auto_shrink([false, false]).show(ui, |ui| {
+            self.accounts.quarantine(ui, name.as_deref().filter(|_|commander_ready), self.sync.reporting());
             pages::accounts::show(ui, &mut self.settings.accounts, &mut self.accounts, name.as_deref(), &status, |ui| {
                 self.frontier.show_accounts(ui, &self.core.model.read(), self.rt.handle(), frontier_preview);
             })
         }).inner;
         if changed {
-            self.settings_dirty = Some(Instant::now());
+            if status.live_upload_source {
+                let model=self.core.model.read();
+                self.settings.accounts.bind_sharing(self.objectives.ask_scope(&model),true);
+            }
+            self.save_settings();
+            if self.settings_save_failed || self.settings_read_only {
+                self.settings.accounts.bind_sharing(None,false);
+            }
             self.sync.apply(&self.settings.accounts);
             if commander_ready {
                 self.market.set_listen(!isolated && self.settings.accounts.eddn_listen, self.rt.handle());
             }
         }
-        if std::mem::take(&mut self.accounts.check_inara) && status.live_upload_source && !isolated {
+        if std::mem::take(&mut self.accounts.check_inara)
+            && pages::accounts::inara_available(&self.settings.accounts, &status)
+            && self.objectives.ask_scope(&self.core.model.read()).is_some()
+        {
             self.sync.check_inara();
         }
         if commander_ready && self.sync.any_enabled() {
@@ -1596,19 +1905,21 @@ impl NexusApp {
     fn settings_or_journal_setup(&mut self, ui: &mut Ui, status: &crate::core::CoreStatus, journal_problem: Option<(&str, &str, &str)>) {
         let settings_page = journal_problem.is_none();
         if settings_page {
-            self.page_header(ui, "Settings", "Appearance and application controls");
+            self.workspace_heading(ui, "Settings", "Appearance and application controls");
             if self.shot.is_some() && self.overrides.tab.as_deref() == Some("r5-provider") {
                 self.settings_ui.show_provider_fixture(ui.ctx());
             }
         }
         let ai = &self.settings.ai;
-        let memory_scope = if settings_page && !crate::launch::isolated() && ai.is_ready()
+        let memory_scope = if settings_page
+            && !crate::launch::local_only()
+            && ai.is_ready()
             && !(ai.provider == nexus_ai::ProviderKind::OpenAi && ai.openai_text_only)
         {
             self.objectives.ask_scope(&self.core.model.read())
                 .map(|(fid, source)| (fid.to_owned(), source.to_owned()))
         } else { None };
-        let can_save_support = self.live_run() && !crate::launch::isolated() && !self.settings_read_only;
+        let can_save_support = self.live_run() && !crate::launch::local_only() && !self.settings_read_only;
         let save_state = if self.settings_read_only { "Read-only profile · edits apply for this run" }
             else if self.settings_save_failed { "Settings could not be saved · see the notice above" }
             else if self.settings_dirty.is_some() { "Saving settings…" }
@@ -1649,7 +1960,11 @@ impl NexusApp {
         }
         // Scrolls: with the settings banner above it, a short window would otherwise cut off the folder's buttons.
         let mut ai_changed = false;
-        egui::ScrollArea::vertical().id_salt(("page", Page::Settings as u8, settings_page)).auto_shrink([false, false]).show(ui, |ui| {
+        let mut scroll = egui::ScrollArea::vertical().id_salt(("page", Page::Settings as u8, settings_page)).auto_shrink([false, false]);
+        if settings_page && cx.ui.opening_appearance(ui.ctx()) {
+            scroll = scroll.vertical_scroll_offset(0.);
+        }
+        scroll.show(ui, |ui| {
             if let Some((icon, title, hint)) = journal_problem {
                 widgets::empty(ui, icon, title, hint);
                 ui.vertical_centered(|ui| {
@@ -1675,8 +1990,8 @@ impl NexusApp {
         }
         if ai_changed {
             if self.assistant.sync_scope(&self.settings.ai, &self.core.model.read()) {
-                self.ask_ui.input.clear();
-                self.dashboard_question.clear();
+                self.ask_ui.retire_draft(ui.ctx());
+                self.board = Default::default();
             }
             // Keep the same local save path as changes made from Ask.
             self.settings_dirty = Some(Instant::now());
@@ -1689,6 +2004,10 @@ impl NexusApp {
         if changed {
             self.settings_dirty = Some(Instant::now());
             self.core.set_scan_alert_threshold(self.settings.high_value_threshold);
+            let threshold = if self.settings.tts_enabled && !self.overrides.mute {
+                self.settings.tts_min_priority
+            } else { u8::MAX };
+            self.speaker.retire_below(threshold);
             self.speaker.set_rate(self.settings.tts_rate);
             self.speaker.set_volume(self.settings.tts_volume);
             self.speaker.set_voice(&self.settings.tts_voice);
@@ -1696,14 +2015,18 @@ impl NexusApp {
             self.sync.apply(&self.settings.accounts);
             self.shots.apply(&self.settings.screenshots);
             self.market.set_watches(&self.settings.price_watches);
-            self.market.set_listen(!crate::launch::isolated() && self.settings.accounts.eddn_listen, self.rt.handle());
-            let on = !crate::launch::isolated() && self.settings.ai.agents && self.shot.is_none();
+            self.market.set_listen(
+                !crate::launch::local_only() && self.settings.accounts.eddn_listen,
+                self.rt.handle(),
+            );
+            let on = !crate::launch::local_only() && self.settings.ai.agents && self.shot.is_none();
             self.mcp.apply(on, || agent_tools(&self.core, self.market.db.clone(), self.rt.handle(), &self.agents_spansh), self.rt.handle());
         }
         if test_voice && !self.overrides.mute {
             self.speaker.say("Praetorium voice check. All systems nominal, commander.");
         }
         if restart {
+            self.speaker.retire_below(u8::MAX);
             self.settings.accounts.upload_consent.fill(false);
             self.settings.accounts.inara_profile_consent = false;
             self.sync.apply(&self.settings.accounts);
@@ -1711,9 +2034,12 @@ impl NexusApp {
             self.retire_navigation_results();
             self.assistant.replace_source();
             self.frontier.retire_source();
-            self.ask_ui.input.clear();            self.dashboard_question.clear();
-            self.objective_ui = Default::default();
-            self.narrow_conversation = false;
+            self.ask_ui.retire_draft(ctx);
+            pages::dashboard::retire_inspector(ctx);
+            self.board = Default::default();
+            #[cfg(debug_assertions)]
+            { self.objective_review = None; }
+            self.objective_ui.retire_scope();
             self.objectives.clear_scope();
             self.core = start_core(ctx, self.overrides.journal_dir.as_ref().or(self.settings.journal_dir.as_ref()), self.market.history_sink(), &self.settings);
             self.objectives.set_journal(self.core.index.clone());
@@ -1732,18 +2058,20 @@ impl NexusApp {
     }
 
     fn retire_navigation_results(&mut self) {
+        if let Some(store) = &mut self.itineraries { store.unbind(); }
         self.nav = Default::default();
-        self.log = Default::default();
+        self.reveal_workspace = None;
+        self.log.retire_scope();
         self.colo = Default::default();
         self.map = Default::default();
         self.exo.retire_commander_results();
         self.explo.retire_commander_results();
-        self.mining_ui.find = Default::default();
+        self.mining_ui = Default::default();
         self.fleet.retire_commander_results();
         self.combat.retire_commander_results();
         self.eng.get_blueprint.retire_results();
         self.eng.get_list.retire_results();
-        self.missions.get.retire_results();
+        self.missions = Default::default();
         self.market_ui.retire_requests();
     }
 
@@ -1755,6 +2083,9 @@ impl NexusApp {
             }
             self.navigation_scope = Some(scope);
             self.last_jump_count = None;
+        }
+        if let Some(gs) = model.active() {
+            self.nav.sync_flight(gs);
         }
     }
 
@@ -1825,7 +2156,7 @@ fn conversation_context<'a>(
 
 fn conversation_memory_enabled(ai: &crate::settings::AiSettings, objectives: &crate::objectives::ObjectiveService, model: &Model) -> bool {
     !(ai.provider == nexus_ai::ProviderKind::OpenAi && ai.openai_text_only)
-        && !crate::launch::isolated()
+        && !crate::launch::local_only()
         && objectives.ask_scope(model).is_some_and(|(fid, source)| ai.memory_enabled(fid, source))
 }
 
@@ -1861,6 +2192,7 @@ fn start_core(ctx: &egui::Context, journal_dir: Option<&PathBuf>, history: Optio
 
 #[derive(Clone, Copy)]
 enum CapAction {
+    Profile, Finance, Connections,
     MarketDb,
     Accounts,
     TogglePause,
@@ -1871,18 +2203,13 @@ struct CapItem {
     text: String,
     color: Color32,
     strong: bool,
-    dot: Option<Color32>,
     tip: String,
     action: Option<CapAction>,
 }
 
 impl CapItem {
     fn new(text: String, color: Color32, strong: bool) -> Self {
-        CapItem { text, color, strong, dot: None, tip: String::new(), action: None }
-    }
-    fn dot(mut self, c: Color32) -> Self {
-        self.dot = Some(c);
-        self
+        CapItem { text, color, strong, tip: String::new(), action: None }
     }
     fn tip(mut self, t: impl Into<String>) -> Self {
         self.tip = t.into();
@@ -1897,7 +2224,7 @@ impl CapItem {
 /// A toolbar capsule (macOS 26 glass) sized to its items, with hairline dividers between them.
 /// Returns the action of the item clicked.
 fn toolbar_capsule(ui: &mut Ui, items: &[CapItem]) -> Option<CapAction> {
-    const PAD: f32 = 16.0;
+    const PAD: f32 = 10.0;
     const GAP: f32 = 12.0;
     const H: f32 = 34.0;
     let galleys: Vec<_> = items
@@ -1907,7 +2234,7 @@ fn toolbar_capsule(ui: &mut Ui, items: &[CapItem]) -> Option<CapAction> {
             ui.painter().layout_no_wrap(it.text.clone(), font, it.color)
         })
         .collect();
-    let widths: Vec<f32> = items.iter().zip(&galleys).map(|(it, g)| g.size().x + if it.dot.is_some() { 14.0 } else { 0.0 }).collect();
+    let widths: Vec<f32> = galleys.iter().map(|g| g.size().x).collect();
     let n = items.len();
     let total = 2.0 * PAD + widths.iter().sum::<f32>() + (n.saturating_sub(1)) as f32 * (2.0 * GAP + 1.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(total, H), Sense::hover());
@@ -1925,7 +2252,13 @@ fn toolbar_capsule(ui: &mut Ui, items: &[CapItem]) -> Option<CapAction> {
         let hit = Rect::from_min_size(egui::pos2(x - GAP / 2.0, rect.top()), Vec2::new(w + GAP, H));
         let r = ui.interact(hit, resp.id.with(i), if it.action.is_some() { Sense::click() } else { Sense::hover() });
         if it.action.is_some() {
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &it.text));
+            let name = match it.action {
+                Some(CapAction::Profile) => "Commander profile",
+                Some(CapAction::Connections) => "Game and services",
+                Some(CapAction::Finance) => "Session finances and holdings",
+                _ => &it.text,
+            };
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), name));
             if r.has_focus() {
                 p.rect_stroke(hit.shrink(2.0), 8, Stroke::new(2.0, pal::focus()), egui::StrokeKind::Inside);
             }
@@ -1933,12 +2266,7 @@ fn toolbar_capsule(ui: &mut Ui, items: &[CapItem]) -> Option<CapAction> {
         if it.action.is_some() && r.hovered() {
             p.rect_filled(hit.shrink2(Vec2::new(0.0, 4.0)), CornerRadius::same(8), Color32::from_white_alpha(12));
         }
-        let mut tx = x;
-        if let Some(d) = it.dot {
-            p.circle_filled(egui::pos2(x + 4.0, rect.center().y), 4.0, d);
-            tx += 14.0;
-        }
-        p.galley(egui::pos2(tx, rect.center().y - g.size().y / 2.0), g, it.color);
+        p.galley(egui::pos2(x, rect.center().y - g.size().y / 2.0), g, it.color);
         let r = if it.tip.is_empty() { r } else { r.on_hover_text(it.tip.as_str()) };
         if r.clicked() {
             clicked = it.action;
@@ -1951,7 +2279,7 @@ fn toolbar_capsule(ui: &mut Ui, items: &[CapItem]) -> Option<CapAction> {
 /// A round glass toolbar button; its glyph is orange while what it switches is `on`.
 fn toolbar_button(ui: &mut Ui, glyph: &str, tip: &str, on: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), tip));
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), on, tip));
     let p = ui.painter();
     let fill = if resp.hovered() { pal::card_hi() } else { pal::card() };
     p.rect_filled(rect, CornerRadius::same(8), fill);
@@ -2007,16 +2335,10 @@ fn paint_app_tile(painter: &egui::Painter, texture: egui::TextureId, rect: Rect,
     painter.image(texture, rect, uv, Color32::WHITE.gamma_multiply(fade));
 }
 
-enum WorkspaceMenu { Group, Account, Context }
-
-fn workspace_popup(ui: &Ui, trigger: &egui::Response, menu: WorkspaceMenu, content: impl FnOnce(&mut Ui)) {
+fn workspace_popup(ui: &Ui, trigger: &egui::Response, content: impl FnOnce(&mut Ui)) {
     let id = trigger.id.with("workspace-popup");
     let was_open = egui::Popup::is_id_open(ui.ctx(), id);
-    let popup = match menu {
-        WorkspaceMenu::Group => egui::Popup::menu(trigger).align(egui::RectAlign::RIGHT_START),
-        WorkspaceMenu::Account => egui::Popup::menu(trigger).align(egui::RectAlign::TOP_END),
-        WorkspaceMenu::Context => egui::Popup::context_menu(trigger),
-    };
+    let popup = egui::Popup::menu(trigger);
     popup.id(id).gap(6.0).width(228.0)
         .frame(widgets::popover_frame(ui.style())).show(|ui| {
             egui::ScrollArea::vertical().id_salt("popup-scroll")
@@ -2030,91 +2352,30 @@ fn workspace_popup(ui: &Ui, trigger: &egui::Response, menu: WorkspaceMenu, conte
     }
 }
 
-fn group_heading(ui: &mut Ui, label: &str, glyph: &str) -> egui::Response {
-    let (_, rect) = ui.allocate_space(Vec2::new(ui.available_width(), 30.0));
-    let response = ui.interact(rect, ui.make_persistent_id(label), Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
-    let painter = ui.painter();
-    if response.has_focus() {
-        painter.rect_stroke(rect, 8.0, Stroke::new(2.0, pal::focus()), egui::StrokeKind::Inside);
+fn nav_row(ui: &mut Ui, glyph: &str, label: &str, selected: bool) -> egui::Response {
+    ui.add(egui::Button::selectable(selected, format!("{glyph}  {label}"))
+        .min_size(Vec2::new(ui.available_width(), 32.0)))
+}
+
+fn prepare_leg(nav: &mut pages::navigation::NavUi, memory: Option<&crate::objectives::Memory>,
+    leg: &crate::objectives::mission::MissionLeg, notices: &mut Vec<crate::notices::Notice>) -> bool {
+    if memory.is_some_and(|current| nav.prepare_mission_leg(current, leg)) {
+        return true;
     }
-    painter.text(rect.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, label, display(12.0), pal::dim());
-    painter.text(rect.right_center() - Vec2::new(11.0, 0.0), Align2::RIGHT_CENTER, glyph, egui::FontId::proportional(12.0), pal::faint());
-    response
-}
-
-fn account_row(ui: &mut Ui, name: &str, selected: bool) -> egui::Response {
-    let (_, rect) = ui.allocate_space(Vec2::new(ui.available_width(), 46.0));
-    let response = ui.interact(rect, ui.make_persistent_id("commander-account"), Sense::click());
-    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, "Accounts & sync"));
-    let painter = ui.painter().with_clip_rect(rect);
-    if selected || response.hovered() { painter.rect_filled(rect, 8.0, pal::card_hi()); }
-    if response.has_focus() {
-        painter.rect_stroke(rect, 8.0, Stroke::new(2.0, pal::focus()), egui::StrokeKind::Inside);
-    }
-    let at = rect.left_center() + Vec2::new(46.0, 0.0);
-    let mut job = egui::text::LayoutJob::simple_singleline(name.to_owned(), display(14.0), pal::text());
-    job.wrap.max_width = (rect.right() - at.x - 4.0).max(1.0);
-    job.wrap.max_rows = 1;
-    job.wrap.break_anywhere = true;
-    let galley = painter.layout_job(job);
-    painter.galley(at - Vec2::new(0.0, 9.0 + galley.size().y / 2.0), galley, pal::text());
-    painter.text(at + Vec2::new(0.0, 10.0), Align2::LEFT_CENTER, "Accounts & sync", egui::FontId::proportional(12.0), pal::faint());
-    response
-}
-
-fn nav_row(ui: &mut Ui, glyph: &str, label: &str, selected: bool, wide: bool) -> egui::Response {
-    sidebar_row(ui, glyph, label, selected, wide, false, false)
-}
-
-fn sidebar_row(ui: &mut Ui, glyph: &str, label: &str, selected: bool, wide: bool, prominent: bool, compact: bool) -> egui::Response {
-    let compact_label = (compact && wide).then(|| {
-        let font = if selected { display(12.5) } else { egui::FontId::proportional(12.5) };
-        ui.painter().layout(label.to_owned(), font, pal::text(), (ui.available_width() - 22.0).max(1.0))
+    notices.push(crate::notices::Notice {
+        title: "Mission target unavailable",
+        text: "Wait for objective updates to finish and check the current journal step before preparing Navigation.".into(),
+        closable: true, action: None,
     });
-    let height = if compact {
-        compact_label.as_ref().map_or(25.0, |label| (label.size().y + 4.0).max(25.0))
-    } else if wide || prominent { 42.0 } else { 38.0 };
-    let (_, rect) = ui.allocate_space(Vec2::new(ui.available_width(), height));
-    let response = ui.interact(rect, ui.make_persistent_id((glyph, label)), Sense::click());
-    response.widget_info(|| if prominent {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
-    } else {
-        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, ui.is_enabled(), selected, label)
-    });
-    if response.gained_focus() { response.scroll_to_me(None); }
-    let painter = ui.painter();
-    if selected || prominent || response.hovered() {
-        painter.rect_filled(rect, 8.0, pal::card_hi());
+    false
+}
+
+fn objective_draft_notice() -> crate::notices::Notice {
+    crate::notices::Notice {
+        title: "Objectives draft preserved",
+        text: "Finish or close the open edit or confirmation in Objectives, then retry the handoff.".into(),
+        closable: true, action: None,
     }
-    if prominent {
-        painter.rect_stroke(rect, 8.0, Stroke::new(1.0, pal::separator()), egui::StrokeKind::Inside);
-    }
-    if selected {
-        let marker = Rect::from_center_size(rect.left_center() + Vec2::new(2.0, 0.0), Vec2::new(3.0, 20.0));
-        painter.rect_filled(marker, 2.0, pal::accent());
-    }
-    if response.has_focus() {
-        painter.rect_stroke(rect, 8.0, Stroke::new(2.0, pal::focus()), egui::StrokeKind::Inside);
-    }
-    let (position, alignment) = if wide {
-        (rect.left_center() + Vec2::new(if compact { 4.0 } else { 13.0 }, 0.0), Align2::LEFT_CENTER)
-    } else {
-        (rect.center(), Align2::CENTER_CENTER)
-    };
-    painter.text(position, alignment, glyph, egui::FontId::proportional(if compact { 14.0 } else { 17.0 }), if selected { pal::text() } else { pal::dim() });
-    if let Some(galley) = compact_label {
-        let offset = Vec2::new(20.0, -galley.size().y / 2.0);
-        painter.with_clip_rect(rect).galley(rect.left_center() + offset, galley, pal::text());
-    } else if wide {
-        let font = if selected || prominent { display(14.0) } else { egui::FontId::proportional(14.0) };
-        painter.with_clip_rect(rect).text(rect.left_center() + Vec2::new(42.0, 0.0), Align2::LEFT_CENTER, label, font, pal::text());
-        if prominent {
-            painter.text(rect.right_center() - Vec2::new(12.0, 0.0), Align2::RIGHT_CENTER,
-                icon::ARROW_RIGHT, egui::FontId::proportional(14.0), pal::dim());
-        }
-    }
-    response.on_hover_text(label)
 }
 
 fn page_heading(page: Page, gs: &nexus_model::GameState) -> (String, String) {
@@ -2128,7 +2389,7 @@ fn page_heading(page: Page, gs: &nexus_model::GameState) -> (String, String) {
         _ => String::new(),
     };
     let title = match page {
-        Page::Dashboard => "Command workspace",
+        Page::Dashboard => "Dashboard",
         Page::Ask => "Ask Praetorium",
         _ => page.label(),
     };
@@ -2149,12 +2410,20 @@ impl eframe::App for NexusApp {
             };
             let model = self.core.model.clone();
             let model = model.read();
+            crate::archive::tick(&model,source.as_deref());
             self.frontier.tick(&model, source.as_deref(), ctx, self.rt.handle());
             let epoch = self.objectives.scope_epoch();
             if let Some(delay) = self.objectives.tick(source.as_deref(), &self.core.model, &model, Instant::now()) {
                 ctx.request_repaint_after(delay);
             }
             self.sync_navigation_scope(&model);
+            if let (Some(store), Some(dir), Some(gs), Some(scope)) =
+                (&mut self.itineraries, source.as_deref(), model.active(), self.navigation_scope)
+            {
+                store.bind(&self.data_dir, dir, scope, gs, &mut self.nav);
+            }
+            self.buyers.update(ctx, (model.source_generation(), model.active_generation()), model.active(),
+                self.market.db.as_ref(), self.market_ui.prefs.sell_radius, self.market_ui.prefs.max_age_h);
             let live = self.live_run() && game_live(source.is_some(), last_live, model.active());
             self.exo.update_search_evidence(&model, crate::objectives::assessment::AssessmentEvidence::capture(&model, live));
             let evidence = crate::objectives::assessment::AssessmentEvidence::capture(&model, live);
@@ -2162,8 +2431,8 @@ impl eframe::App for NexusApp {
                 .and_then(|_| crate::pages::exobio::evidence::Scope::capture(&model, evidence))
                 .zip(model.active()).filter(|(_, g)| g.journal_arrival_in_session && !g.location.hyperspace && g.location.system_address != 0)
                 .map(|(scope, g)| (scope, g.location.system_address, g.location.last_arrival));
-            self.exo.search_evidence.update_outlets(ctx, station_key, model.active().and_then(|g| g.location.star_pos), self.market.db.as_ref());
-            if live && !crate::launch::isolated()
+            self.exo.search_evidence.update_outlets(ctx, station_key, model.active().and_then(crate::station::departure_pos), self.market.db.as_ref());
+            if live && !crate::launch::local_only()
                 && let Some(snapshot) = self.objectives.local_snapshot(&model)
                 && snapshot.0.active.is_some_and(|id| !snapshot.0.has_current_mission(id))
                 && let Some(game) = model.active()
@@ -2171,25 +2440,33 @@ impl eframe::App for NexusApp {
                 self.exo.discover_opportunity(ctx, self.rt.handle(), &self.spansh, game, &model, snapshot);
             }
             self.objectives.refresh_recovery(&model, live, &self.exo.search_evidence);
+            self.objectives.refresh_recommendations(&model, live, &self.exo.search_evidence);
             if epoch != self.objectives.scope_epoch() {
-                let conversation_hidden = self.objective_ui.conversation_hidden;
-                self.objective_ui = Default::default();
-                self.objective_ui.conversation_hidden = conversation_hidden;
+                if epoch != 0 {
+                    pages::dashboard::retire_inspector(ctx);
+                    self.board = Default::default();
+                }
+                let initial_conversation = epoch == 0 && self.objective_ui.narrow_conversation;
+                self.objective_ui.retire_scope();
+                self.objective_ui.narrow_conversation = initial_conversation;
                 self.assistant.invalidate_native_memory();
+                self.assistant.dismiss_objective_offer();
                 self.assistant.retire_objective_context();
             }
             if let Some(gs) = model.active() {
                 self.nav.sync_carrier_selection(gs, self.settings.carrier, nexus_journal::Timestamp::now());
             }
             if self.assistant.sync_scope(&self.settings.ai, &model) {
-                self.ask_ui.input.clear();                self.dashboard_question.clear();
+                self.ask_ui.retire_draft(ctx);
+                self.board = Default::default();
             }
             self.assistant.retire_if_game_context_changed(&model, self.nav.route_revision);
             let mut research_tools = agent_tools(&self.core, self.market.db.clone(), self.rt.handle(), &self.spansh);
             research_tools.caller = crate::ai_tools::Caller::LocalAsk;
             research_tools.budget = 5_000;
             research_tools.frontier = Some(self.frontier.cache());
-            let regional = (live && !crate::launch::isolated()).then(|| self.exo.regional_request()).flatten();
+            let regional = (live && !crate::launch::local_only()).then(|| self.exo.regional_request()).flatten();
+            self.assistant.prepare_income_market(ctx, &model, live, &mut self.frontier, self.rt.handle());
             self.assistant.update_executive(ctx, research_tools, &self.settings.ai, &self.objectives,
                 &model, &self.core.model, live, &mut self.exo.search_evidence, regional);
             let target = if self.page == Page::Objectives {
@@ -2200,7 +2477,27 @@ impl eframe::App for NexusApp {
                 crate::assistant::mission::Target::Ask
             };
             self.assistant.retire_stale_mission(conversation_context(&self.objectives, &model, live, &self.exo.search_evidence), target);
+            self.assistant.poll_traders(crate::objectives::assessment::AssessmentEvidence::capture(&model, live),
+                self.market.db.as_ref(), self.rt.handle(), ctx);
             self.assistant.poll();
+            if let Some(memory) = self.objectives.local_memory(&model)
+                && let Some(command) = self.assistant.sync_plan(memory)
+                && self.objectives.read_only_notice().is_none()
+            {
+                self.objectives.submit(command, &self.core.model, &model);
+            }
+        }
+        self.sync.clear_revoked(&mut self.settings.accounts);
+        if !crate::launch::local_only() && !self.settings_save_failed && !self.settings_read_only {
+            let model=self.core.model.read();
+            let scope=self.objectives.ask_scope(&model);
+            let acc=&mut self.settings.accounts;
+            let previous=acc.upload_consent;
+            let grants=acc.active_grants.clone();
+            if !acc.sharing_grants.is_empty() || previous.contains(&true){
+                acc.bind_sharing(scope,false);
+                if previous!=acc.upload_consent || grants!=acc.active_grants {self.sync.apply(acc);}
+            }
         }
         self.sync.tick(&self.core);
         self.watch_game();
@@ -2243,13 +2540,21 @@ impl eframe::App for NexusApp {
         let appearance = self.appearance;
         {
             let _palette = crate::theme::for_draw(ui.ctx().theme(), appearance.accent);
+            crate::theme::enhanced_contrast(self.settings.dashboard.contrast);
             self.draw(ui);
+        }
+        if let Some(store) = &mut self.itineraries {
+            let model = self.core.model.read();
+            let generation = (model.source_generation(), model.active_generation());
+            if let Some(gs) = model.active().filter(|_| self.navigation_scope == Some(generation)) {
+                store.checkpoint(generation, gs, &mut self.nav);
+            }
         }
         if appearance.theme != self.appearance.theme || appearance.accent != self.appearance.accent {
             crate::theme::apply(ui.ctx(), self.appearance);
             ui.ctx().request_repaint();
         }
-        if crate::launch::isolated() {
+        if crate::launch::local_only() {
             ui.ctx().output_mut(|output| output.commands.clear());
         }
         // A frame that took long goes to praetorium.log with its page, so a report of the window freezing can be traced.
@@ -2264,6 +2569,10 @@ impl eframe::App for NexusApp {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, "page", &self.page);
+        self.settings_ui.save_section(storage);
+        eframe::set_value(storage, "logbook-tab", &self.log.preference());
+        eframe::set_value(storage, "closed-nav-groups", &self.closed_nav_groups);
+        eframe::set_value(storage, "hide-objective-conversation", &self.objective_ui.conversation_hidden);
         eframe::set_value(storage, "appearance", &self.appearance);
         // The framework checkpoint also captures edits without a debounce timestamp,
         // such as preference changes while the welcome screen is still open.
@@ -2275,6 +2584,7 @@ impl eframe::App for NexusApp {
     fn on_exit(&mut self) {
         // Close open batches; whatever the rate limits hold back stays queued on disk.
         self.sync.flush();
+        self.frontier.finish_refresh();
         // A normal exit: the next start has nothing to report.
         if self.shot.is_none() {
             crate::notices::clean_exit(&self.data_dir);
@@ -2287,24 +2597,33 @@ impl NexusApp {
     /// and what it asks of the main window.
     fn overlay_logic(&mut self, ctx: &egui::Context) {
         // Read and let go before the model is locked: the core thread takes the two the other way round.
-        let (phase_live, last_live) = {
+        let (phase_live, last_live, cockpit) = {
             let status = self.core.status.read();
-            (matches!(status.phase, Phase::Live), status.last_live)
+            (matches!(status.phase, Phase::Live), status.last_live, status.cockpit.clone())
         };
         let requests = {
             let model = self.core.model.read();
             let gs = model.active();
             // The journal is followed live and the game is running (as the page header's "Live" says).
             let live = game_live(phase_live, last_live, gs);
+            let now = nexus_journal::Timestamp::now();
+            let source = cockpit.view(&model, live, self.game_process.running(), now);
+            let fuel_percent = gs.and_then(|g| {
+                let (main, _) = pages::dashboard::navigation_fuel(g, &source, live)?;
+                let capacity = g.fleet.measurements.fuel_capacity?;
+                Some((100.0 * main / capacity).round().clamp(0., 100.) as u8)
+            });
+            let sweep = gs.and_then(|g| self.nav.planned.as_ref()?.sweep_cue(g));
             let src = crate::overlay::Sources {
+                fuel_percent,
                 // A finished tour hands over to the in-game route, as on Navigation and for the clipboard.
                 route: self.nav.planned.as_ref().filter(|p| !p.complete()),
-                objective: self.assistant.executive.overlay_for(&model, live),
+                objective: self.assistant.executive.overlay_for(&model, live).or(sweep.as_ref()),
                 pins: &self.settings.market.pins,
                 mining: &self.settings.mining,
-                auto_copy: !crate::launch::isolated() && self.settings.auto_copy_next_system,
+                auto_copy: !crate::launch::local_only() && self.settings.auto_copy_next_system,
                 high_value: self.settings.high_value_threshold,
-                now: nexus_journal::Timestamp::now().0,
+                now: now.0,
             };
             self.overlay.logic(ctx, gs, &src, &mut self.settings.overlay, live)
         };
@@ -2312,6 +2631,10 @@ impl NexusApp {
             self.settings_dirty = Some(Instant::now());
         }
         if let Some(page) = requests.open {
+            if page == Page::Combat {
+                self.combat.tab = pages::combat::Tab::Encounters;
+                self.combat.claim_kind = None;
+            }
             self.page = page;
         }
     }
@@ -2336,60 +2659,22 @@ impl NexusApp {
         let width = ui.available_width();
         let (nav, left, right) = shell_capacity(width, self.appearance.collapsed);
         let narrow = nav == 0.0;
-        let expandable = shell_capacity(width, Some(false)).0 == 254.0;
-        let wide = nav == 254.0;
-        if wide {
-            self.drawer_open = false;
-            self.focus_directory = false;
-        }
+        let colors = self.shell_colors(&ctx);
+        self.navigation_shortcut(&ctx);
+        self.navigation_anchor = None;
         if !narrow {
-            egui::Panel::left("nav")
-                .exact_size(nav)
-                .resizable(false)
-                .show_separator_line(false)
-                .frame(Frame::new().fill(pal::sidebar()))
-                .show(ui, |ui| self.sidebar(ui, wide, false, expandable));
+            self.drawer_open = false;
+            egui::Panel::left("nav").exact_size(nav).resizable(false)
+                .show_separator_line(false).frame(Frame::new().fill(colors.side))
+                .show(ui, |ui| self.sidebar(ui, nav > 54.0, false));
         }
+        self.workspace_toolbar(ui, colors);
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(pal::window()).inner_margin(Margin { left, right, top: 0, bottom: 0 }))
+            .frame(Frame::new().fill(colors.bg).inner_margin(Margin { left, right, top: 0, bottom: 0 }))
             .show(ui, |ui| {
-                if narrow {
-                    let button = widgets::button(ui, "Navigation");
-                    if button.clicked() { self.drawer_open = true; }
-                    self.drawer_trigger = Some(button.id);
-                }
                 self.content(ui);
             });
-        if self.drawer_open {
-            let id = egui::Id::new("navigation-drawer");
-            let size = Vec2::new(254.0_f32.min(width), ctx.content_rect().height());
-            let drawer = egui::Modal::new(id)
-                .area(egui::Modal::default_area(id).anchor(Align2::LEFT_TOP, Vec2::ZERO))
-                .frame(Frame::new().fill(pal::sidebar())).show(&ctx, |ui| {
-                    ui.set_min_size(size);
-                    ui.set_max_size(size);
-                    self.sidebar(ui, true, true, false);
-                });
-            if drawer.should_close() || !self.drawer_open {
-                self.drawer_open = false;
-                self.workspace_search.clear();
-                self.workspace_match = 0;
-                self.focus_directory = false;
-                self.restore_navigation_focus = true;
-                ctx.request_repaint();
-            }
-        } else if self.restore_navigation_focus {
-            // egui blocks interaction below the previous frame's modal layer.
-            let drawer_layer = egui::Id::new("navigation-drawer");
-            if ctx.memory(|m| m.top_modal_layer().is_none_or(|layer| layer.id != drawer_layer)) {
-                if let Some(trigger) = self.drawer_trigger.take() {
-                    ctx.memory_mut(|m| m.request_focus(trigger));
-                }
-                self.restore_navigation_focus = false;
-            } else {
-                ctx.request_repaint();
-            }
-        }
+        self.navigation_modals(&ctx);
         let welcome_capture = self.shot.is_some() && self.overrides.tab.as_deref() == Some("welcome");
         if !self.settings.welcomed && (self.shot.is_none() || welcome_capture)
             && matches!(self.core.status.read().phase, Phase::Live)
@@ -2415,7 +2700,7 @@ impl NexusApp {
         // The support card, after the welcome sheet on a first start: the sheet waits for the journals, so the card
         // does too, unless they can't be read (then no sheet comes).
         let welcome_ahead = !self.settings.welcomed && self.shot.is_none() && !matches!(self.core.status.read().phase, Phase::Error(_));
-        let can_save_support = self.live_run() && !crate::launch::isolated() && !self.settings_read_only;
+        let can_save_support = self.live_run() && !crate::launch::local_only() && !self.settings_read_only;
         if !welcome_ahead && let Some(card) = self.support.as_mut() {
             match card.show(&ctx, can_save_support, self.brand_icon.id()) {
                 Some(crate::support::Close::ThisTime) => self.support = None,
@@ -2459,45 +2744,6 @@ mod tests {
 }
 
 
-
-/// Make room for navigation gradually in the gutters before changing modes.
-/// Keep the body at least as wide on the first expanded frame as on the last rail frame.
-fn shell_capacity(width: f32, collapsed: Option<bool>) -> (f32, i8, i8) {
-    const BODY: f32 = 1400.0;
-    // R6 minimum usable workspace widths after both gutters and navigation.
-    const RAIL_BODY: f32 = 692.0;
-    const EXPANDED_BODY: f32 = 814.0;
-    let expanded_min = if collapsed == Some(false) { EXPANDED_BODY } else { BODY };
-    let (nav, limit) = if width - 76.0 - 32.0 < RAIL_BODY {
-        (0.0, RAIL_BODY)
-    } else if collapsed != Some(true) && width - 254.0 - 32.0 < expanded_min {
-        (76.0, expanded_min)
-    } else if collapsed == Some(true) {
-        (76.0, BODY + 178.0)
-    } else {
-        (254.0, BODY)
-    };
-    let transitioning = nav == 0.0 || (nav == 76.0 && collapsed != Some(true));
-    let total = (width - nav - limit).floor().clamp(32.0, if transitioning { 210.0 } else { 96.0 }) as u8;
-    (nav, (total / 2) as i8, total.div_ceil(2) as i8)
-}
-
-
-#[test]
-fn design_02a_r6_navigation_preserves_body_and_preferences() {
-    for preference in [None, Some(false), Some(true)] {
-        let mut last = 0.0;
-        for width in 720..=2048 {
-            let (nav, left, right) = shell_capacity(width as f32, preference);
-            let body = width as f32 - nav - f32::from(left) - f32::from(right);
-            assert!(body >= last, "{preference:?} at {width}");
-            if width >= 1100 && let Some(collapsed) = preference {
-                assert_eq!(nav, if collapsed { 76.0 } else { 254.0 });
-            }
-            last = body;
-        }
-    }
-}
 
 #[cfg(test)]
 #[path = "shell_tests.rs"]

@@ -19,6 +19,8 @@ pub enum BodyKind {
 
 #[derive(Debug, Clone, Default)]
 pub struct RingInfo {
+    /// Journal time and whether the observation came from SAASignalsFound.
+    pub observation: Option<(Timestamp, bool)>,
     pub name: String,
     pub class: String,
     pub mass_mt: f64,
@@ -122,6 +124,10 @@ pub struct Body {
     /// The same signals' journal symbols (`$SAA_SignalType_Guardian;`), in the same order: the same in every language,
     /// so the model tells signals apart by these.
     pub signal_symbols: Vec<String>,
+    /// Parallel to signal_symbols. A DSS observation wins a same-second tie.
+    pub signal_observations: Vec<(Timestamp, bool)>,
+    pub genus_observed: Option<Timestamp>,
+    pub ring_observation: Option<(Timestamp, bool)>,
     pub bio_signals: u32,
     pub geo_signals: u32,
     /// Planetary mining locations (Rhino surface mining), from the FSS or DSS.
@@ -141,6 +147,16 @@ pub struct Body {
     pub map_sold: bool,
     /// Likely species (bodies with biological signals), best first.
     pub predictions: Vec<nexus_data::bio_predict::Prediction>,
+    pub(crate) prediction_at: Timestamp,
+    /// Reconstructed with the current rules during replay, frozen before the first organic sample.
+    pub before_sampling: Option<Box<PredictionSnapshot>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PredictionSnapshot {
+    pub at: Timestamp,
+    pub dss: bool,
+    pub ranked: Vec<(String, f32)>,
 }
 
 impl Body {
@@ -191,6 +207,9 @@ impl Body {
             efficiency_target: None,
             signals: Vec::new(),
             signal_symbols: Vec::new(),
+            signal_observations: Vec::new(),
+            genus_observed: None,
+            ring_observation: None,
             bio_signals: 0,
             geo_signals: 0,
             mining_locations: 0,
@@ -202,6 +221,8 @@ impl Body {
             unsold: false,
             map_sold: false,
             predictions: Vec::new(),
+            prediction_at: Timestamp::ZERO,
+            before_sampling: None,
         }
     }
 
@@ -323,6 +344,7 @@ impl Body {
             .rings
             .iter()
             .map(|r| RingInfo {
+                observation: old_rings.iter().find(|o| o.name == r.name).and_then(|o| o.observation),
                 name: r.name.clone(),
                 class: r.ring_class.clone(),
                 mass_mt: r.mass_mt,
@@ -373,6 +395,10 @@ pub struct FssSignal {
 
 #[derive(Debug, Clone)]
 pub struct CodexRecord {
+    pub entry_id: u64,
+    pub system_address: u64,
+    pub category_symbol: String,
+    pub coordinates: Option<(f64, f64)>,
     pub ts: Timestamp,
     pub name: String,
     pub category: String,
@@ -599,7 +625,7 @@ impl Interest {
             Interest::HighEccentricity => "Highly eccentric orbit",
             Interest::TinyBody => "Tiny body",
             Interest::LargeLandable => "Large landable",
-            Interest::ShepherdMoon => "Shepherd moon (orbits inside rings)",
+            Interest::ShepherdMoon => "Shepherd moon candidate",
             Interest::NestedMoon => "Moon of a moon",
             Interest::Jumponium => "FSD boost materials (jumponium)",
             Interest::HotLandable => "Very hot landable",
@@ -628,6 +654,31 @@ pub(crate) fn is_high_value(body: &Body, threshold: i64) -> bool {
 }
 
 pub fn interesting(body: &Body, system: &SystemScan) -> Vec<Interest> {
+    interesting_with(body, system, &ScienceLimits::default())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScienceLimits {
+    pub high_value: i64,
+    pub orbit_hours: f64,
+    pub rotation_hours: f64,
+    pub eccentricity: f64,
+    pub tiny_km: f64,
+    pub hot_kelvin: f64,
+}
+
+impl Default for ScienceLimits {
+    fn default() -> Self {
+        Self { high_value: HIGH_VALUE_THRESHOLD, orbit_hours: 8.0, rotation_hours: 2.0, eccentricity: 0.9, tiny_km: 300.0, hot_kelvin: 1800.0 }
+    }
+}
+
+fn valid_ring(r: &RingInfo) -> bool {
+    r.inner_rad.is_finite() && r.inner_rad > 0.0 && r.outer_rad.is_finite() && r.outer_rad > r.inner_rad
+}
+
+/// Derived on demand so a later parent scan updates the child without emitting alerts.
+pub fn interesting_with(body: &Body, system: &SystemScan, limits: &ScienceLimits) -> Vec<Interest> {
     let mut out = Vec::new();
     if !body.has_scan {
         if body.bio_signals > 0 {
@@ -636,7 +687,7 @@ pub fn interesting(body: &Body, system: &SystemScan) -> Vec<Interest> {
         return out;
     }
     out.extend(notable_kinds(body));
-    if is_high_value(body, HIGH_VALUE_THRESHOLD) {
+    if is_high_value(body, limits.high_value) {
         out.push(Interest::HighValue);
     }
     if body.first_discovery() && body.kind != BodyKind::Ring && body.kind != BodyKind::BeltCluster {
@@ -663,45 +714,48 @@ pub fn interesting(body: &Body, system: &SystemScan) -> Vec<Interest> {
         out.push(Interest::GuardianOrThargoid);
     }
     // Ring checks only make sense for planets (stars' asteroid belts are always "wide").
-    if let (BodyKind::Planet, Some(r), Some(first)) = (body.kind, body.radius_m, body.rings.first()) {
-        if first.inner_rad > 0.0 && first.inner_rad < r * 1.1 {
+    if let (BodyKind::Planet, Some(r)) = (body.kind, body.radius_m.filter(|r| r.is_finite() && *r > 0.0)) {
+        let rings = || body.rings.iter().filter(|ring| valid_ring(ring) && ring.inner_rad >= r);
+        if rings().any(|ring| ring.inner_rad < r * 1.1) {
             out.push(Interest::CloseRings);
         }
-        if body.rings.iter().any(|ring| ring.outer_rad - ring.inner_rad > r * 5.0) {
+        if rings().any(|ring| ring.outer_rad - ring.inner_rad > r * 5.0) {
             out.push(Interest::WideRings);
         }
     }
-    if body.kind == BodyKind::Planet && body.rotation_period_s.is_some_and(|p| p.abs() < 3_600.0 * 2.0) && !body.tidal_lock {
+    if body.kind == BodyKind::Planet && body.rotation_period_s.is_some_and(|p| p.abs() > 0.0 && p.abs() < 3_600.0 * limits.rotation_hours) && !body.tidal_lock {
         out.push(Interest::FastRotation);
     }
-    if body.orbital_period_s.is_some_and(|p| p.abs() < 3_600.0 * 8.0) && body.orbital_period_s.is_some_and(|p| p > 0.0) {
+    if body.orbital_period_s.is_some_and(|p| p > 0.0 && p < 3_600.0 * limits.orbit_hours) {
         out.push(Interest::FastOrbit);
     }
-    if body.eccentricity.is_some_and(|e| e > 0.9) {
+    if body.eccentricity.is_some_and(|e| e > limits.eccentricity && e < 1.0) {
         out.push(Interest::HighEccentricity);
     }
-    if body.kind == BodyKind::Planet && body.radius_m.is_some_and(|r| r < 300_000.0) {
+    if body.kind == BodyKind::Planet && body.radius_m.is_some_and(|r| r > 0.0 && r < limits.tiny_km * 1000.0) {
         out.push(Interest::TinyBody);
     }
-    if body.landable && body.radius_m.is_some_and(|r| r > 15_000_000.0) {
+    if body.landable && body.radius_m.is_some_and(|r| r.is_finite() && r > 15_000_000.0) {
         out.push(Interest::LargeLandable);
     }
-    if body.landable && body.temperature_k.is_some_and(|t| t > 1_800.0) {
+    if body.landable && body.temperature_k.is_some_and(|t| t.is_finite() && t > limits.hot_kelvin) {
         out.push(Interest::HotLandable);
     }
     // Moon-of-a-moon: the nearest parent is a planet that itself has a planet parent.
     if let Some((kind, pid)) = body.parents.first()
-        && kind == "Planet"
-            && let Some(parent) = system.bodies.get(pid) {
-                if parent.parents.first().is_some_and(|(k, _)| k == "Planet") {
-                    out.push(Interest::NestedMoon);
-                }
-                // Shepherd moon: orbit inside the parent's ring system.
-                if let (Some(a), Some(outer)) = (body.semi_major_axis_m, parent.rings.iter().map(|r| r.outer_rad).reduce(f64::max))
-                    && a < outer {
-                        out.push(Interest::ShepherdMoon);
-                    }
-            }
+        && kind == "Planet" && *pid != body.id && body.kind == BodyKind::Planet
+        && let Some(parent) = system.bodies.get(pid)
+        && parent.has_scan && parent.kind == BodyKind::Planet
+    {
+        if parent.parents.first().is_some_and(|(k, id)| k == "Planet" && *id != body.id && id != pid) {
+            out.push(Interest::NestedMoon);
+        }
+        if let Some(a) = body.semi_major_axis_m
+            && parent.rings.iter().any(|r| valid_ring(r) && a >= r.inner_rad && a <= r.outer_rad)
+        {
+            out.push(Interest::ShepherdMoon);
+        }
+    }
     if body.landable {
         const JUMPONIUM: [&str; 6] = ["arsenic", "germanium", "niobium", "polonium", "vanadium", "yttrium"];
         let have = JUMPONIUM.iter().filter(|j| body.materials.iter().any(|(m, _)| m == *j)).count();
@@ -769,13 +823,30 @@ impl Exploration {
             sys.sold = false;
             sys.skipped_in_sale = false;
         }
+        // A DSS report can precede the scan that first describes the parent.
+        if !s.rings.is_empty() {
+            for r in &s.rings {
+                let mut reports = sys.bodies.values().filter(|b| b.kind == BodyKind::Ring
+                    && b.name == r.name && b.ring_observation.is_some());
+                if let Some(report) = reports.next() && reports.next().is_none() {
+                    let (observation, signals) = (report.ring_observation, report.signals.clone());
+                    if let Some(ring) = sys.bodies.get_mut(&s.body_id)
+                        .and_then(|body| body.rings.iter_mut().find(|ring| ring.name == r.name))
+                        && observation >= ring.observation
+                    {
+                        ring.observation = observation;
+                        ring.signals = signals;
+                    }
+                }
+            }
+        }
         let is_star = s.is_star();
         let has_bio = sys.bodies.get(&s.body_id).is_some_and(|b| b.bio_signals > 0);
         if is_star {
             // Parent-star facts changed for every bio body of the system.
-            self.update_predictions(s.system_address, None);
+            self.update_predictions(s.system_address, None, ts);
         } else if has_bio {
-            self.update_predictions(s.system_address, Some(s.body_id));
+            self.update_predictions(s.system_address, Some(s.body_id), ts);
         }
         // Rings of this body may already carry signals from SAASignalsFound on the ring itself.
         (s.system_address, s.body_id)
@@ -797,30 +868,48 @@ impl Exploration {
         }
     }
 
-    pub fn on_body_signals(&mut self, b: &ev::BodySignals, from_dss: bool, ts: Timestamp) {
+    /// Return only a newly accepted biological count for announcement.
+    pub fn on_body_signals(&mut self, b: &ev::BodySignals, from_dss: bool, ts: Timestamp) -> Option<u32> {
         let sys = self.system_mut(b.system_address, "", ts);
         // Ring hotspots are reported against the ring's own name/ID.
         if b.body_name.ends_with(" Ring") {
+            let observation = Some((ts, from_dss));
+            if sys.bodies.get(&b.body_id).is_some_and(|record| {
+                (!record.name.is_empty() && record.name != b.body_name)
+                    || record.ring_observation > observation
+            }) { return None; }
             let ring_name = b.body_name.clone();
             let sigs: Vec<(String, u32)> =
                 b.signals.iter().map(|s| (s.kind_localised.clone().unwrap_or_else(|| s.kind.clone()), s.count)).collect();
             for body in sys.bodies.values_mut() {
                 if let Some(r) = body.rings.iter_mut().find(|r| r.name == ring_name) {
+                    if r.observation > observation { continue; }
+                    r.observation = observation;
                     r.signals = sigs.clone();
                 }
             }
             // Keep a ring record too so we know about rings whose parent we haven't scanned.
             let ring = sys.body_mut(b.body_id, &b.body_name);
             ring.kind = BodyKind::Ring;
+            ring.ring_observation = observation;
+            ring.signal_observations = vec![(ts, from_dss); sigs.len()];
             ring.signals = sigs;
             ring.signal_symbols = b.signals.iter().map(|s| s.kind.clone()).collect();
-            return;
+            return None;
         }
         let body = sys.body_mut(b.body_id, &b.body_name);
+        let observation = (ts, from_dss);
+        let mut biological = None;
+        let mut changed = false;
         for s in &b.signals {
             let label = s.kind_localised.clone().unwrap_or_else(|| nexus_data::names::humanize_symbol(&s.kind));
             // The same signal found again (FSS, then DSS): by its symbol, else by its name.
             let known = body.signal_symbols.iter().zip(&body.signals).position(|(k, (l, _))| if s.kind.is_empty() { *l == label } else { *k == s.kind });
+            let index = known.unwrap_or(body.signals.len());
+            if body.signal_observations.get(index).is_some_and(|prior| *prior >= observation) { continue; }
+            body.signal_observations.resize(body.signals.len().max(index + 1), (Timestamp::ZERO, false));
+            body.signal_observations[index] = observation;
+            changed = true;
             match known {
                 Some(i) => body.signals[i] = (label, s.count),
                 None => {
@@ -831,6 +920,7 @@ impl Exploration {
             let k = s.kind.to_ascii_lowercase();
             if k.contains("biological") {
                 body.bio_signals = s.count;
+                biological = Some(s.count);
             } else if k.contains("geological") {
                 body.geo_signals = s.count;
             } else if k.contains("planetarymininglocation") {
@@ -838,7 +928,9 @@ impl Exploration {
             }
         }
         let (addr, id) = (b.system_address, b.body_id);
-        if from_dss {
+        if from_dss && !b.genuses.is_empty() && body.genus_observed.is_none_or(|at| ts > at) {
+            body.genus_observed = Some(ts);
+            changed = true;
             for g in &b.genuses {
                 let name = g.genus_localised.clone().unwrap_or_else(|| nexus_data::names::humanize_symbol(&g.genus));
                 if !body.genuses.contains(&name) {
@@ -847,7 +939,8 @@ impl Exploration {
                 }
             }
         }
-        self.update_predictions(addr, Some(id));
+        if changed { self.update_predictions(addr, Some(id), ts); }
+        biological
     }
 
     pub fn on_saa_complete(&mut self, s: &ev::SAAScanComplete, ts: Timestamp) -> bool {
@@ -900,6 +993,10 @@ impl Exploration {
     pub fn on_codex(&mut self, c: &ev::CodexEntry, ts: Timestamp) {
         let known_region = self.region_of(&c.system).is_some();
         self.codex.push(CodexRecord {
+            entry_id: c.entry_id,
+            system_address: c.system_address,
+            category_symbol: c.category.clone(),
+            coordinates: c.latitude.zip(c.longitude).filter(|(a, b)| a.abs() <= 90.0 && b.abs() <= 180.0),
             ts,
             name: c.name_localised.clone().unwrap_or_else(|| c.name.clone()),
             category: c.category_localised.clone().unwrap_or_else(|| c.category.clone()),
@@ -912,7 +1009,7 @@ impl Exploration {
             voucher: c.voucher_amount,
         });
         if !known_region && c.body_id.is_some() {
-            self.update_predictions(c.system_address, None);
+            self.update_predictions(c.system_address, None, ts);
         }
     }
 
@@ -1074,7 +1171,7 @@ impl Exploration {
     }
 
     /// (Re)computes species predictions for bio bodies of a system (all of them, or one).
-    pub fn update_predictions(&mut self, address: u64, only: Option<u32>) {
+    fn update_predictions(&mut self, address: u64, only: Option<u32>, ts: Timestamp) {
         let Some(sys) = self.systems.get(&address) else { return };
         let region = self.region_of(&sys.name);
         let mut results: Vec<(u32, Vec<bp::Prediction>)> = Vec::new();
@@ -1089,6 +1186,7 @@ impl Exploration {
         if let Some(sys) = self.systems.get_mut(&address) {
             for (id, preds) in results {
                 if let Some(b) = sys.bodies.get_mut(&id) {
+                    b.prediction_at = ts;
                     b.predictions = preds;
                 }
             }
@@ -1141,6 +1239,73 @@ impl Body {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn science_limits_recheck_late_parents_and_reject_invalid_geometry() {
+        let mut ex = Exploration::default();
+        let sys = ex.system_mut(100, "Alpha", Timestamp(1));
+        let moon = sys.body_mut(2, "Alpha 1 a");
+        moon.has_scan = true;
+        moon.kind = BodyKind::Planet;
+        moon.parents.push(("Planet".into(), 1));
+        moon.radius_m = Some(0.0);
+        moon.rotation_period_s = Some(0.0);
+        moon.semi_major_axis_m = Some(90.0);
+        moon.orbital_period_s = Some(9.0 * 3600.0);
+        let tags = interesting(&sys.bodies[&2], sys);
+        for tag in [Interest::TinyBody, Interest::FastRotation, Interest::FastOrbit, Interest::ShepherdMoon] {
+            assert!(!tags.contains(&tag));
+        }
+        let p = sys.body_mut(1, "Alpha 1");
+        p.has_scan = true;
+        p.kind = BodyKind::Planet;
+        p.rings.push(RingInfo { inner_rad: 100.0, outer_rad: 200.0, ..Default::default() });
+        assert!(!interesting(&sys.bodies[&2], sys).contains(&Interest::ShepherdMoon));
+        sys.body_mut(2, "Alpha 1 a").semi_major_axis_m = Some(120.0);
+        let limits = ScienceLimits { orbit_hours: 10.0, ..Default::default() };
+        let tags = interesting_with(&sys.bodies[&2], sys, &limits);
+        assert!(tags.contains(&Interest::FastOrbit) && tags.contains(&Interest::ShepherdMoon));
+        assert_eq!(tags, interesting_with(&sys.bodies[&2], sys, &limits));
+    }
+
+    #[test]
+    fn body_signal_replay_preserves_newer_counts_and_accepts_other_categories() {
+        let mut ex = Exploration::default();
+        let row = |kind: &str, count| ev::BodySignal { kind: kind.into(), count, ..Default::default() };
+        let mut report = ev::BodySignals { body_id: 2, system_address: 42, body_name: "A 1".into(),
+            signals: vec![row("Biological", 2)], ..Default::default() };
+        assert_eq!(ex.on_body_signals(&report, false, Timestamp(10)), Some(2));
+        report.signals[0].count = 3;
+        assert_eq!(ex.on_body_signals(&report, true, Timestamp(10)), Some(3));
+        assert_eq!(ex.on_body_signals(&report, true, Timestamp(10)), None);
+        report.signals = vec![row("Biological", 1), row("Geological", 4), row("PlanetaryMiningLocation", 5)];
+        assert_eq!(ex.on_body_signals(&report, false, Timestamp(9)), None);
+        let body = &ex.systems[&42].bodies[&2];
+        assert_eq!((body.bio_signals, body.geo_signals, body.mining_locations), (3, 4, 5));
+        assert_eq!(body.signals[0].1, 3);
+        assert_eq!(body.signal_observations[0], (Timestamp(10), true));
+    }
+
+    #[test]
+    fn ring_signals_before_parent_keep_source_and_reject_older_reports() {
+        let mut ex = Exploration::default();
+        let mut report = ev::BodySignals { body_id: 3, system_address: 42, body_name: "A 1 A Ring".into(),
+            signals: vec![ev::BodySignal { kind: "Gold".into(), count: 2, ..Default::default() }], ..Default::default() };
+        ex.on_body_signals(&report, true, Timestamp(10));
+        let scan = ev::Scan { body_id: 1, body_name: "A 1".into(), star_system: "A".into(), system_address: 42,
+            rings: vec![ev::Ring { name: report.body_name.clone(), ..Default::default() }], ..Default::default() };
+        ex.on_scan(&scan, Timestamp(11));
+        report.signals.clear();
+        ex.on_body_signals(&report, false, Timestamp(9));
+        ex.on_scan(&scan, Timestamp(12));
+        let ring = &ex.systems[&42].bodies[&1].rings[0];
+        assert_eq!(ring.observation, Some((Timestamp(10), true)));
+        assert_eq!(ring.signals, vec![("Gold".into(), 2)]);
+        ex.on_body_signals(&report, false, Timestamp(13));
+        let ring = &ex.systems[&42].bodies[&1].rings[0];
+        assert!(ring.signals.is_empty());
+        assert_eq!(ring.observation, Some((Timestamp(13), false)));
+    }
 
     #[test]
     fn ring_probes_and_replayed_mappings_do_not_reopen_sold_data() {

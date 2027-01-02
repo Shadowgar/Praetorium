@@ -191,14 +191,17 @@ impl Location {
     pub fn on_arrival(&mut self, a: &ev::SystemArrival, ts: Timestamp, kind: ArrivalKind) {
         let new_system = a.system_address != self.system_address
             || (a.system_address == 0 && a.star_system != self.system);
+        let same_system = kind == ArrivalKind::Location && !self.hyperspace
+            && a.system_address != 0 && self.system_address == a.system_address
+            && self.system.eq_ignore_ascii_case(&a.star_system);
         self.system = a.star_system.clone();
-        let same_system = a.system_address != 0 && self.system_address == a.system_address;
         self.system_address = a.system_address;
         let position = a.star_pos.filter(|p| p.iter().all(|n| n.is_finite()));
         if position.is_some() || !same_system {
             self.star_pos = position;
         }
         self.info = SystemInfo::from_arrival(a, ts);
+        self.clear_body();
         self.body = a.body.clone();
         self.body_id = a.body_id;
         self.body_type = a.body_type.clone();
@@ -268,14 +271,17 @@ impl Location {
         self.supercruise = false;
         self.docking = None;
         let changed_name = !d.star_system.is_empty() && !self.system.eq_ignore_ascii_case(&d.star_system);
-        if d.system_address != 0 {
-            if self.system_address != d.system_address {
-                self.star_pos = None;
-            }
-            self.system_address = d.system_address;
-        } else if changed_name {
-            self.system_address = 0;
+        let changed_address = d.system_address != 0 && self.system_address != d.system_address;
+        if changed_name || changed_address {
+            // A Docked event may be the first evidence after a journal gap.
+            // It identifies the station but supplies no system survey or arrival.
+            self.info = SystemInfo::default();
+            self.last_arrival = Timestamp::ZERO;
             self.star_pos = None;
+            self.fsd_target = None;
+            self.destination = None;
+            self.system_address = d.system_address;
+            self.system.clear();
         }
         if !d.star_system.is_empty() {
             self.system.clone_from(&d.star_system);
@@ -312,6 +318,12 @@ impl Location {
         self.docked = false;
         self.landed = false;
         self.docking = None;
+        self.clear_body();
+    }
+
+    pub(crate) fn clear_body(&mut self) {
+        self.lat_lon = None;
+        self.landed = false;
         self.body = None;
         self.body_id = None;
         self.body_type = None;
@@ -321,7 +333,9 @@ impl Location {
 
     pub fn on_supercruise_exit(&mut self, s: &ev::Supercruise) {
         self.supercruise = false;
-        if s.body.is_some() {
+        self.clear_body();
+        if s.body.is_some() && s.system_address == self.system_address && s.system_address != 0
+            && (s.star_system.is_empty() || s.star_system.eq_ignore_ascii_case(&self.system)) {
             self.body = s.body.clone();
             self.body_id = s.body_id;
             self.body_type = s.body_type.clone();
@@ -473,6 +487,27 @@ mod provenance_tests {
     use super::*;
 
     #[test]
+    fn docking_after_a_journal_gap_retires_unrelated_system_evidence() {
+        for (address, name) in [(18, "Other"), (0, "Other"), (18, ""), (17, "Other")] {
+            let mut l = Location::default();
+            l.system = "Fixture".into();
+            l.system_address = 17;
+            l.last_arrival = Timestamp(10);
+            l.star_pos = Some([1., 2., 3.]);
+            l.info.controlling_faction = Some("Prior faction".into());
+            l.on_docked(&ev::Docked { system_address: 17, star_system: "fixture".into(), ..Default::default() });
+            assert_eq!(l.info.controlling_faction.as_deref(), Some("Prior faction"));
+            assert_eq!(l.last_arrival, Timestamp(10));
+            l.on_docked(&ev::Docked { system_address: address, star_system: name.into(), market_id: 22, ..Default::default() });
+            assert_eq!(l.system, name);
+            assert_eq!(l.system_address, address);
+            assert!(l.info.controlling_faction.is_none() && l.star_pos.is_none());
+            assert!(l.last_arrival.is_zero());
+            assert_eq!(l.station.unwrap().market_id, 22);
+        }
+    }
+
+    #[test]
     fn missing_coordinates_are_only_inherited_for_a_matching_address() {
         let mut location = Location::default();
         let arrival = |address, coords| ev::SystemArrival { system_address: address, star_pos: coords, ..Default::default() };
@@ -483,5 +518,7 @@ mod provenance_tests {
         assert_eq!(location.star_pos, None);
         location.on_arrival(&arrival(13, Some([1.0, 2.0, 3.0])), Timestamp(1), ArrivalKind::Location);
         assert_eq!(location.star_pos, Some([1.0, 2.0, 3.0]));
+        location.on_arrival(&arrival(13, None), Timestamp(2), ArrivalKind::Jump);
+        assert_eq!(location.star_pos, None);
     }
 }

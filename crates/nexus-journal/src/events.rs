@@ -760,6 +760,8 @@ pub struct CrewSession {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct VehicleEvent {
+    #[serde(rename = "VesselType")]
+    pub vessel_type: Option<String>,
     #[serde(rename = "Loadout")]
     pub loadout: Option<String>,
     #[serde(rename = "ID")]
@@ -1204,6 +1206,17 @@ pub struct StoredModules {
     pub star_system: String,
     #[serde(rename = "Items")]
     pub items: Vec<StoredModule>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all="PascalCase")]
+pub struct ModuleFetch {
+    pub storage_slot: Option<u32>,
+    pub stored_item: String,
+    pub transfer_cost: Option<i64>,
+    pub transfer_time: Option<i64>,
+    #[serde(rename="MarketID")]
+    pub market_id: Option<u64>,
 }
 
 /// `ModuleBuy`, `ModuleSell`, `ModuleStore`, `ModuleRetrieve`, `ModuleSwap`, `ModuleSellRemote`, `ModuleBuyAndStore`.
@@ -3022,6 +3035,7 @@ journal_events! {
     LaunchSRV => VehicleEvent,
     DockSRV => VehicleEvent,
     SRVDestroyed => VehicleEvent,
+    LaunchVessel => VehicleEvent,
     LaunchFighter => VehicleEvent,
     DockFighter => VehicleEvent,
     FighterDestroyed => VehicleEvent,
@@ -3057,6 +3071,7 @@ journal_events! {
     ModuleSellRemote => ModuleChange,
     ModuleStore => ModuleChange,
     ModuleRetrieve => ModuleChange,
+    FetchRemoteModule => ModuleFetch,
     ModuleSwap => ModuleChange,
     ModuleBuyAndStore => ModuleChange,
     Repair => CreditFlow,
@@ -3065,6 +3080,7 @@ journal_events! {
     BuyDrones => CreditFlow,
     SellDrones => CreditFlow,
     RestockVehicle => CreditFlow,
+    PayLegacyFines => CreditFlow,
     PayFines => CreditFlow,
     PayBounties => CreditFlow,
     // exploration

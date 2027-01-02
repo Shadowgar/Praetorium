@@ -71,6 +71,8 @@ fn example_tour() -> Tour {
 
 fn bonus_candidate() -> Candidate {
     Candidate {
+        body_id: None,
+        address: None,
         system: "Fixture Bonus System".into(),
         system_pos: Some([10.0, 0.0, 0.0]),
         body: "Fixture Bonus System B 2".into(),
@@ -377,7 +379,10 @@ fn core09a_survey_ranks_remaining_value_and_keeps_unknown_incomparable() {
 fn regional_income_maps_only_verified_in_range_provider_candidates_into_missions() {
     use crate::objectives::{goal::interpret, plan::fixture_input};
     let (mut model, mut memory, _) = colonia_fixture(false);
-    journal(&mut model, r#"{"timestamp":"2026-01-02T10:02:00Z","event":"Loadout","Ship":"sidewinder","ShipID":7,"Modules":[{"Slot":"Slot01_Size2","Item":"Int_DetailedSurfaceScanner_Tiny","On":true,"Health":1.0}]}"#);
+    journal(&mut model, r#"{"timestamp":"2026-01-02T10:02:00Z","event":"Loadout","Ship":"sidewinder","ShipID":7,"MaxJumpRange":8.0,"Modules":[{"Slot":"Slot01_Size2","Item":"Int_DetailedSurfaceScanner_Tiny","On":true,"Health":1.0}]}"#);
+    journal(&mut model, r#"{"timestamp":"2026-01-02T10:02:05Z","event":"FSDJump","SystemAddress":12345,"StarSystem":"Colonia","StarPos":[0,0,0],"FuelUsed":2.0,"JumpDist":7.0}"#);
+    journal(&mut model, r#"{"timestamp":"2026-01-02T10:02:08Z","event":"RefuelPartial","Amount":4.0,"Cost":200}"#);
+    let fuel = crate::objectives::valuation::Fuel::capture(model.active().unwrap()).unwrap();
     memory.objectives[0].draft = interpret("Maximize income within 10 ly. Only exploration.").unwrap();
     let mut ui = ExobioUi::default();
     ui.update_search_evidence(&model, AssessmentEvidence::capture(&model, true));
@@ -390,12 +395,20 @@ fn regional_income_maps_only_verified_in_range_provider_candidates_into_missions
         }], ..Default::default()
     };
     let tour = Tour {
-        route: ScanRoute { systems: vec![make_system("Nearby", 7.0, 650_000), make_system("Distant", 11.0, 900_000)] },
+        route: ScanRoute { systems: vec![make_system("Nearby", 7.0, 650_000), make_system("Closer", 4.0, 630_000), make_system("Distant", 11.0, 900_000)] },
         web_url: String::new(), radius: 10, widened_from: None,
     };
     let cartography = mapping(&request, &tour);
     assert_eq!(cartography.kind, Kind::Cartography);
-    assert_eq!(cartography.leads.len(), 1);
+    assert_eq!(cartography.leads.len(), 2);
+    let target = cartography.leads.iter().find(|lead| lead.system == "Nearby").unwrap();
+    let scenario = crate::objectives::valuation::survey(target,Kind::Cartography,Some(8.),None).unwrap();
+    let budget = scenario.budget(Some(650_000), Some(fuel), None).unwrap();
+    assert_eq!(scenario.total, [14, 39]);
+    assert_eq!(budget.fuel, [200, 400]);
+    assert_eq!(budget.net, [649_600, 649_800]);
+    assert_eq!(budget.hourly, [649_600*60/39, 649_800*60/14]);
+    assert!(scenario.budget(Some(650_000),None,None).is_none());
     let mut evidence = SearchEvidence::default();
     let gameplay = AssessmentEvidence::capture(&model, true);
     use crate::objectives::assessment::{AssessmentResult, Selection, assess};
@@ -407,6 +420,10 @@ fn regional_income_maps_only_verified_in_range_provider_candidates_into_missions
     let input = fixture_input(&memory, 1, &model, true).with_searches(&evidence);
     let proposal = input.generate(1).unwrap();
     let choices = input.mission_choices(&proposal);
+    assert_eq!(choices.len(), 2);
+    assert_eq!(proposal.mission.as_ref().unwrap().net_hourly(&choices[1].opportunity_id()),Some(budget.hourly));
+    assert!(choices[0].destination().contains("Closer"), "{choices:?}");
+    assert!(choices.iter().all(|choice|choice.preview_steps().any(|line|line.contains("net after fuel"))));
     assert!(choices.iter().any(|choice| {
         let line = format!("{choice:?}");
         line.contains("Nearby A 1") && line.contains("Survey") && line.contains("650,000 Cr")
@@ -448,4 +465,87 @@ fn regional_income_redemption_schedules_a_fresh_attempt_and_retires_old_leads() 
     schedule.started(now + Duration::from_secs(123));
     schedule.observe(Some(after), now + Duration::from_secs(124));
     assert_eq!(schedule.wait(now + Duration::from_secs(300)), None);
+}
+
+#[test]
+fn m301_personal_completion_zero_alias_and_partial_rates() {
+    use crate::objectives::{evidence::PersonalSurvey, valuation};
+    let (mut model, _, mut searches) = colonia_fixture(false);
+    let mut lead = searches.known.take().unwrap().leads.remove(0);
+    lead.species_names = vec!["Stratum Tectonicas".into(), "Bacterium Aurasus".into()];
+    lead.complete_species_list = true;
+    let game = model.active_mut().unwrap();
+    game.exploration
+        .system_mut(12347, &lead.system, Timestamp(4))
+        .body_mut(0, &lead.body);
+    game.exobio
+        .latest_analysis
+        .insert((12347, 0, "Stratum Tectonicas".into(), None), Timestamp(4));
+    let personal = PersonalSurvey::new(game);
+    assert!(personal.remaining(Kind::Recorded, &mut lead));
+    assert_eq!(lead.species_names, ["Bacterium Aurasus"]);
+    let base = lead.remaining.unwrap();
+    assert!(base > 0 && lead.partly_collected);
+    // Reapplying a cached result cannot revive the full estimate.
+    assert!(personal.remaining(Kind::Recorded, &mut lead));
+    let scenario = valuation::survey(&lead, Kind::Recorded, Some(20.), Some(60)).unwrap();
+    assert_eq!(scenario.activity, [15, 60]);
+    assert_eq!(
+        scenario.gross_hourly.unwrap()[0],
+        base * 60 / scenario.total[1]
+    );
+    lead.complete_species_list = false;
+    assert!(personal.remaining(Kind::Recorded, &mut lead));
+    assert!(
+        valuation::survey(&lead, Kind::Recorded, Some(20.), None)
+            .unwrap()
+            .gross_hourly
+            .is_none()
+    );
+    game.exploration
+        .system_mut(12348, &lead.system, Timestamp(8));
+    assert!(!PersonalSurvey::new(game).remaining(Kind::Recorded, &mut lead));
+}
+
+#[test]
+fn timed_biology_filters_before_approval_and_builds_navigation() {
+    use crate::objectives::{goal::interpret, plan::fixture_input};
+    let (mut model, mut memory, searches) = colonia_fixture(true);
+    journal(&mut model, r#"{"timestamp":"2026-01-02T10:02:00Z","event":"Loadout","Ship":"sidewinder","ShipID":7,"MaxJumpRange":20.0,"Modules":[{"Slot":"Slot01_Size2","Item":"Int_DetailedSurfaceScanner_Tiny","On":true,"Health":1.0}]}"#);
+    // A timed mission needs the same funding and cost evidence as the live preview.
+    memory.objectives[0].draft = interpret("Plan a 120-minute exobiology expedition").unwrap();
+    let unfunded = fixture_input(&memory, 1, &model, true).with_searches(&searches);
+    assert!(unfunded.mission_choices(&unfunded.generate(1).unwrap()).is_empty());
+    journal(&mut model, r#"{"timestamp":"2026-01-02T10:02:01Z","event":"Loadout","Ship":"sidewinder","ShipID":7,"MaxJumpRange":20.0,"Rebuy":300,"Modules":[{"Slot":"Slot01_Size2","Item":"Int_DetailedSurfaceScanner_Tiny","On":true,"Health":1.0},{"Slot":"FrameShiftDrive","Item":"int_hyperdrive_size2_class5","On":true,"Health":1.0}]}"#);
+    journal(&mut model, r#"{"timestamp":"2026-01-02T10:02:02Z","event":"RefuelAll","Cost":100,"Amount":10.0}"#);
+    journal(&mut model, r#"{"timestamp":"2026-01-02T10:02:03Z","event":"RepairAll","Cost":200}"#);
+    let request = &searches.bonus.as_ref().unwrap().request;
+    let game = model.active().unwrap();
+    let candidates = [bonus_candidate(), Candidate {
+        system: "Further".into(), body: "Further 1".into(), system_pos: Some([20.,0.,0.]),
+        distance_ly: 20., ..bonus_candidate()
+    }];
+    let strict = Filters { max_g: 1.0, max_ls: 5000, ..Default::default() };
+    assert!(!strict.keep(&Candidate { gravity_g: None, ..bonus_candidate() }));
+    assert!(!strict.keep(&Candidate { distance_ls: None, ..bonus_candidate() }));
+    let off_plane = [bonus_candidate(), Candidate {
+        system: "Off plane".into(), body: "Off plane 1".into(), system_pos: Some([0., 15., 0.]),
+        distance_ly: 15., ..bonus_candidate()
+    }];
+    let select = |extra| budget_tour(game, request, "Stratum Tectonicas", 50,
+        Filters { quiet_detour_ly: extra, ..Default::default() }, &off_plane, 120, false).unwrap().0;
+    assert_eq!(select(4).waypoints[0].system, "Fixture Bonus System");
+    assert_eq!(select(5).waypoints[0].system, "Off plane");
+    let trip = |limit| budget_tour(game, request, "Stratum Tectonicas", 50, Filters::default(), &candidates, limit, false);
+    assert!(trip(55).is_none());
+    assert_eq!(trip(60).unwrap().0.waypoints.len(), 1);
+    let (route, _) = trip(120).unwrap();
+    assert_eq!(route.waypoints.len(), 2);
+    assert_eq!(route.waypoints[0].value, Some(19_000_000));
+    for (minutes, fits) in [(30, false), (120, true)] {
+        memory.objectives[0].draft = interpret(&format!("Plan a {minutes}-minute exobiology expedition")).unwrap();
+        let input = fixture_input(&memory, 1, &model, true).with_searches(&searches);
+        let plan = input.generate(1).unwrap();
+        assert_eq!(!input.mission_choices(&plan).is_empty(), fits);
+    }
 }

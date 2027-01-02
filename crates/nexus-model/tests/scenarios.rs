@@ -5,11 +5,19 @@ use nexus_model::{Alerts, Model};
 
 /// Applies journal lines (live = true so alerts fire) and returns the collected alerts.
 fn feed(model: &mut Model, lines: &[&str]) -> Vec<nexus_model::Alert> {
-    let mut alerts = Alerts::live();
+    apply_lines(model, lines, true)
+}
+
+fn replay(model: &mut Model, lines: &[&str]) {
+    apply_lines(model, lines, false);
+}
+
+fn apply_lines(model: &mut Model, lines: &[&str], live: bool) -> Vec<nexus_model::Alert> {
+    let mut alerts = if live { Alerts::live() } else { Alerts::disabled() };
     for line in lines {
         let (ts, name) = scan_line(line).expect("valid journal line");
         let ev = Event::parse(name, line).expect("typed parse");
-        let ctx = EventCtx { ts, name, line, live: true };
+        let ctx = EventCtx { ts, name, line, live };
         model.apply(&ctx, &ev, &mut alerts);
     }
     alerts.items
@@ -354,9 +362,55 @@ fn exobiology_sale_logged_without_its_samples() {
     assert_eq!(bio.doubtful_sales().count(), 0);
 }
 
-/// Clear list (Exobiology) holds when the journals are read again: the model starts with the cleared time, so the
-/// samples analysed up to it never enter the list, the unlisted sales up to it aren't remembered, and a later sale takes
-/// the right sample off. Cleared live, the list is the same as read again.
+#[test]
+fn exobiology_replayed_chain_cannot_reopen_analysis_or_repeat_payment() {
+    let log = stratum_analysed("07", 2, "10:10:00").replace("Analyse", "Log");
+    let sample = stratum_analysed("07", 2, "10:11:00").replace("Analyse", "Sample");
+    let analysis = stratum_analysed("07", 2, "10:12:00");
+    let sale = stratum_sale("11:00:00", &["07"]);
+    let mut m = Model::default();
+    replay(&mut m, LOGIN);
+    let credits = m.active().unwrap().cmdr.credits;
+    replay(&mut m, &[&log, &sample]);
+    let bio = &m.active().unwrap().exobio;
+    assert_eq!(bio.current.as_ref().unwrap().stage, 2);
+    assert!(bio.unsold.is_empty() && bio.analysed_total == 0);
+    replay(&mut m, &[&analysis, &sale]);
+    let outstanding = stratum_analysed("07", 3, "11:10:00");
+    feed(&mut m, &[&outstanding]);
+    replay(&mut m, &[&log, &sample, &analysis, &sale]);
+    let game = m.active().unwrap();
+    let bio = &game.exobio;
+    assert_eq!(bio.analysed_total, 2);
+    assert_eq!(game.history.deeds.len(), 2);
+    assert_eq!(bio.sales, [(ts("11:00:00"), 1_000_000)]);
+    assert_eq!(game.cmdr.credits, credits + 1_000_000);
+    assert_eq!(game.history.ledger.len(), 1);
+    assert_eq!(game.objective_facts.organic_proceeds(), (1_000_000, ts("11:00:00")));
+    assert_eq!(unsold_list(&m), [("Stratum Tectonicas".to_string(), ts("11:10:00"))]);
+    assert!(bio.current.is_none(), "replayed partial stages reopened a completed chain");
+
+    // A real later chain on the same body remains valid through another overlap.
+    feed(&mut m, &[&log.replace("10:10:00", "12:00:00")]);
+    replay(&mut m, &[&log, &sample, &analysis]);
+    let current = m.active().unwrap().exobio.current.as_ref().unwrap();
+    assert_eq!((current.stage, current.started), (1, ts("12:00:00")));
+
+    // The same observations for another FID have independent deduplication and history.
+    for line in LOGIN {
+        replay(&mut m, &[&line.replace("F1", "F2").replace("Test", "Other")]);
+    }
+    replay(&mut m, &[&log, &sample, &analysis, &sale]);
+    let other = &m.commanders["F2"].exobio;
+    assert_eq!((other.analysed_total, other.sold_total), (1, 1_000_000));
+    assert!(other.unsold.is_empty());
+    let first = &m.commanders["F1"].exobio;
+    assert_eq!(first.unsold[0].body_id, 3);
+    assert_eq!(first.current.as_ref().unwrap().started, ts("12:00:00"));
+}
+
+/// G2-028: Clear list hides analyses, retaining them for the same sale reconciliation
+/// during live play and reconstruction. An unitemised sale proves no particular redemption.
 #[test]
 fn cleared_unsold_exobiology_list_holds_on_replay() {
     let before = [stratum_analysed("07", 2, "10:10:00"), stratum_analysed("02", 4, "10:20:00"), stratum_sale("12:00:00", &[])];
@@ -377,19 +431,28 @@ fn cleared_unsold_exobiology_list_holds_on_replay() {
     // A Clear never goes back.
     live.clear_exobio_unsold("F1", ts("11:00:00"));
     assert_eq!(live.active().unwrap().exobio.cleared, Some(ts("12:00:00")));
-    // Two new Tectonicas, one sold: the older of the two comes off, not the cleared one from before.
+    assert_eq!(bio_hidden_bodies(&live), [2, 4]);
+    // Same species, no sale variant or body, equal bonus evidence. The oldest
+    // eligible analysis is hidden. Neither newer analysis is known to be sold.
     feed(&mut live, &lines(&after));
-    assert_eq!(unsold_list(&live), [("Stratum Tectonicas".to_string(), ts("13:10:00"))]);
+    assert_eq!(unsold_list(&live), [
+        ("Stratum Tectonicas".to_string(), ts("13:00:00")),
+        ("Stratum Tectonicas".to_string(), ts("13:10:00")),
+    ]);
+    assert_eq!(bio_hidden_bodies(&live), [4]);
 
-    // Elite Nexus starts again: settings.json gives the model the cleared time before the journals are read.
+    // Restart restores the commander cutoff before reading the journal.
     let mut replayed = Model::default().with_exobio_cleared([("F1".to_string(), upto)].into());
-    feed(&mut replayed, LOGIN);
-    feed(&mut replayed, &lines(&before));
+    replay(&mut replayed, LOGIN);
+    replay(&mut replayed, &lines(&before));
     let bio = &replayed.active().unwrap().exobio;
     assert!(bio.unsold.is_empty() && bio.unlisted_sales.is_empty(), "nothing up to the clear, and no doubt");
     assert_eq!(bio.doubtful_sales().count(), 0);
-    feed(&mut replayed, &lines(&after));
+    replay(&mut replayed, &lines(&after));
     assert_eq!(unsold_list(&replayed), unsold_list(&live));
+    assert_eq!(bio_hidden_bodies(&replayed), bio_hidden_bodies(&live));
+    assert_eq!(replayed.active().unwrap().exobio.analysed_total, 4);
+    assert_eq!(replayed.active().unwrap().exobio.sales, [(ts("14:00:00"), 1_000_000)]);
     assert_eq!(replayed.active().unwrap().exobio.sold_total, 1_000_000, "sold so far counts the listed sale");
 
     // Another commander's clear isn't this one's.
@@ -399,22 +462,32 @@ fn cleared_unsold_exobiology_list_holds_on_replay() {
     assert_eq!(other.active().unwrap().exobio.unsold.len(), 2);
 }
 
-/// Why the clear acts while the journals are read, not on what's shown: an old Tectonicas A cleared, a new one B, and
-/// a sale of one. Read without the clear, the sale takes A off and leaves B, so a list that only hid A would show B as
-/// unsold although it was sold.
+fn bio_hidden_bodies(model: &Model) -> Vec<u32> {
+    model.active().unwrap().exobio.cleared_unsold.iter().map(|r| r.body_id).collect()
+}
+
+/// With or without a display cutoff, a single ambiguous sale must reconcile
+/// the same analysis. The second itemised sale can then consume the newer one.
 #[test]
 fn cleared_exobiology_sample_isnt_taken_for_a_new_one() {
     let lines = [stratum_analysed("07", 2, "10:10:00"), stratum_analysed("07", 3, "11:00:00"), stratum_sale("12:00:00", &["07"])];
     let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
-    let mut hidden_only = Model::default();
-    feed(&mut hidden_only, LOGIN);
-    feed(&mut hidden_only, &lines);
-    assert_eq!(unsold_list(&hidden_only), [("Stratum Tectonicas".to_string(), ts("11:00:00"))]);
+    let mut without_clear = Model::default();
+    feed(&mut without_clear, LOGIN);
+    feed(&mut without_clear, &lines);
+    assert_eq!(unsold_list(&without_clear), [("Stratum Tectonicas".to_string(), ts("11:00:00"))]);
 
     let mut m = Model::default().with_exobio_cleared([("F1".to_string(), ts("10:10:00"))].into());
     feed(&mut m, LOGIN);
     feed(&mut m, &lines);
-    assert!(unsold_list(&m).is_empty(), "the sale took B, the only Tectonicas listed");
+    assert_eq!(unsold_list(&m), unsold_list(&without_clear));
+    assert!(bio_hidden_bodies(&m).is_empty());
+    assert_eq!(m.active().unwrap().objective_sample_records().unwrap()[0].body_id, 3);
+    feed(&mut m, &[lines[2]]);
+    assert_eq!(unsold_list(&m), unsold_list(&without_clear), "a repeated sale cannot consume B");
+    feed(&mut m, &[&stratum_sale("12:01:00", &["07"])]);
+    assert!(unsold_list(&m).is_empty());
+    assert_eq!(m.active().unwrap().exobio.sold_total, 2_000_000);
 }
 
 #[test]
@@ -952,17 +1025,17 @@ fn massacre_stack_end_to_end() {
     feed(&mut m, LOGIN);
     let accept = |id: u64, faction: &str, kills: u32, ts: &str| {
         format!(
-            r#"{{ "timestamp":"{ts}", "event":"MissionAccepted", "Faction":"{faction}", "Name":"Mission_MassacreWing", "LocalisedName":"Kill pirates", "MissionID":{id}, "Reward":10000000, "TargetFaction":"Pirates", "KillCount":{kills}, "Expiry":"2026-10-03T10:00:00Z", "Wing":true }}"#
+            r#"{{ "timestamp":"{ts}", "event":"MissionAccepted", "Faction":"{faction}", "Name":"Mission_MassacreWing", "LocalisedName":"Kill pirates", "MissionID":{id}, "Reward":10000000, "TargetFaction":"Pirates", "DestinationSystem":"Alpha", "KillCount":{kills}, "Expiry":"2026-10-03T10:00:00Z", "Wing":true }}"#
         )
     };
     let (a, b) = (accept(1, "A", 2, "2026-10-01T10:00:10Z"), accept(2, "B", 1, "2026-10-01T10:00:11Z"));
     feed(&mut m, &[&a, &b]);
     let bounty = r#"{ "timestamp":"2026-10-01T10:20:00Z", "event":"Bounty", "Rewards":[ { "Faction":"X", "Reward":1000 } ], "Target":"anaconda", "TotalReward":1000, "VictimFaction":"Pirates" }"#;
     let alerts = feed(&mut m, &[bounty]);
-    assert_eq!(alerts.iter().filter(|a| a.title.contains("Massacre mission complete")).count(), 1, "B's single kill done");
+    assert_eq!(alerts.iter().filter(|a| a.title.contains("Massacre target count reached")).count(), 1, "B's single kill done");
     let stacks = m.active().unwrap().missions.massacre_stacks();
     assert_eq!(stacks[0].kills_remaining, 1);
-    feed(&mut m, &[bounty]);
+    feed(&mut m, &[&bounty.replace("10:20:00","10:20:01")]);
     assert_eq!(m.active().unwrap().missions.massacre_stacks()[0].kills_remaining, 0);
 }
 
@@ -1129,7 +1202,10 @@ fn someone_elses_colonisation_ship_is_not_yours() {
     let gs = m.active().unwrap();
     assert!(gs.feed.iter().any(|f| f.text == "Undocked from Hind's Pride"));
     let col = &gs.colonisation;
-    assert_eq!(col.depots.len(), 1, "an unplaced snapshot isn't pinned on the station you're docked at");
+    // Retain the separate unplaced market observation, never inherit Beta Hub.
+    let unplaced=&col.depots[&3_956_000_001];
+    assert!(unplaced.station.is_none() && unplaced.system.is_empty() && unplaced.system_address==0);
+    assert_eq!(col.active_depots(soon).count(),0);
     let d = &col.depots[&HINDS_PRIDE];
     assert_eq!((d.station.as_deref(), d.system.as_str()), (Some("Hind's Pride"), "Hind"));
     assert_eq!(d.progress, 0.25);
@@ -1246,8 +1322,84 @@ fn plotted_route_drops_the_systems_behind_you() {
     feed(&mut m, &[jump("2026-10-01T10:06:00Z", "Gamma", 300, 20.0).as_str()]);
     assert_eq!(route_names(&m), ["Delta"]);
     assert_eq!(ahead(&m), ["Delta"]);
+    let state = m.active().unwrap();
+    assert_eq!(state.route_record.as_ref().unwrap().route.len(), 4);
+    assert!(state.route_missing_positions.is_empty());
     feed(&mut m, &[jump("2026-10-01T10:07:00Z", "Delta", 400, 30.0).as_str()]);
     assert!(ahead(&m).is_empty());
+}
+
+#[test]
+fn route_loop_keeps_each_return_after_arrival_and_reread() {
+    let mut m = Model::default();
+    feed(&mut m, LOGIN);
+    let route = nav_route(&[("Alpha", 100, 0.), ("Beta", 200, 10.), ("Alpha", 100, 0.),
+        ("Beta", 200, 10.), ("Gamma", 300, 20.)]);
+    m.apply_companion(&route, true, &mut Alerts::live());
+    assert_eq!(ahead(&m), ["Beta", "Alpha", "Beta", "Gamma"]);
+    feed(&mut m, &[&jump("2026-10-01T10:02:00Z", "Beta", 200, 10.)]);
+    assert_eq!(ahead(&m), ["Alpha", "Beta", "Gamma"]);
+    feed(&mut m, &[&jump("2026-10-01T10:03:00Z", "Alpha", 100, 0.)]);
+    m.apply_companion(&route, true, &mut Alerts::live());
+    assert_eq!(ahead(&m), ["Beta", "Gamma"]);
+    feed(&mut m, &[&jump("2026-10-01T10:04:00Z", "Beta", 200, 10.)]);
+    m.apply_companion(&route, true, &mut Alerts::live());
+    assert_eq!(ahead(&m), ["Gamma"]);
+    assert_eq!(m.active().unwrap().route_visits(), [1,2,3]);
+}
+
+#[test]
+fn route_visit_indices_exclude_detours_and_skipped_stops() {
+    let mut m = Model::default();
+    feed(&mut m, LOGIN);
+    let route = nav_route(&[("Alpha", 100, 0.), ("Beta", 200, 10.), ("Gamma", 300, 20.)]);
+    m.apply_companion(&route, true, &mut Alerts::live());
+    feed(&mut m, &[&jump("2026-10-01T10:02:00Z", "Elsewhere", 500, 9.),
+        &jump("2026-10-01T10:03:00Z", "Gamma", 300, 20.)]);
+    assert_eq!(m.active().unwrap().route_visits(), [2]);
+    m.apply_companion(&route, true, &mut Alerts::live());
+    assert_eq!(m.active().unwrap().route_visits(), [2]);
+    assert!(ahead(&m).is_empty());
+}
+
+#[test]
+fn route_replot_withdraws_old_destination_and_rejects_delayed_snapshots() {
+    let mut m = Model::default();
+    feed(&mut m, LOGIN);
+    let old = nav_route(&[("Alpha", 100, 0.), ("Beta", 200, 10.)]);
+    m.apply_companion(&old, true, &mut Alerts::live());
+    assert_eq!(ahead(&m), ["Beta"]);
+    feed(&mut m, &[r#"{"timestamp":"2026-10-01T10:02:00Z","event":"NavRoute"}"#]);
+    let new = nexus_journal::Companion::parse(nexus_journal::CompanionKind::NavRoute,
+        r#"{"timestamp":"2026-10-01T10:02:00Z","event":"NavRoute","Route":[{"StarSystem":"Gamma","SystemAddress":300}]}"#).unwrap();
+    assert!(ahead(&m).is_empty() && m.active().unwrap().route_pending_at.is_some());
+    m.apply_companion(&old, true, &mut Alerts::live());
+    assert!(ahead(&m).is_empty());
+    m.apply_companion(&new, true, &mut Alerts::live());
+    assert_eq!(ahead(&m), ["Gamma"]);
+    feed(&mut m, &[r#"{"timestamp":"2026-10-01T10:01:59Z","event":"NavRouteClear"}"#]);
+    assert_eq!(ahead(&m), ["Gamma"]);
+    feed(&mut m, &[r#"{"timestamp":"2026-10-01T10:02:00Z","event":"NavRouteClear"}"#]);
+    m.apply_companion(&new, true, &mut Alerts::live());
+    assert!(ahead(&m).is_empty() && m.active().unwrap().route_clear_at.is_some());
+    feed(&mut m, &[r#"{"timestamp":"2026-10-01T10:02:00Z","event":"NavRoute"}"#]);
+    m.apply_companion(&new, true, &mut Alerts::live());
+    assert_eq!(ahead(&m), ["Gamma"]);
+    feed(&mut m, LOGIN);
+    assert!(ahead(&m).is_empty() && m.active().unwrap().route_record.is_none());
+}
+
+#[test]
+fn route_missing_positions_and_clear_are_distinct() {
+    let mut m = Model::default();
+    feed(&mut m, LOGIN);
+    let record = nexus_journal::Companion::parse(nexus_journal::CompanionKind::NavRoute,
+        r#"{"event":"NavRoute","Route":[{"StarSystem":"Sol","StarPos":[0,0,0]},{"StarSystem":"Other"}]}"#).unwrap();
+    m.apply_companion(&record, true, &mut Alerts::live());
+    assert_eq!(m.active().unwrap().route_missing_positions, [1]);
+    feed(&mut m, &[r#"{"timestamp":"2026-10-01T10:06:00Z","event":"NavRouteClear"}"#]);
+    let gs = m.active().unwrap();
+    assert!(gs.route_record.is_none() && gs.route_clear_at.is_some() && gs.nav_route.is_empty());
 }
 
 /// NavRoute.json read again in the middle of a route (as after a restart): what's behind is skipped.

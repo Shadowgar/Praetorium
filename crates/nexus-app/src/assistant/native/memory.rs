@@ -178,6 +178,23 @@ pub(super) fn parse(
         .map(str::to_ascii_lowercase)
         .collect();
     let has = |tokens: &[&str]| words.iter().any(|word| tokens.contains(&word.as_str()));
+    // A compound gameplay request can contain "my", "objective" or "this"
+    // without referring to saved memory. Keep private references local.
+    let private = words.iter().any(|word| id_prefix(word)) || has(&[
+        "memory", "notes", "note", "saved", "stored", "remember", "recall", "preferences",
+        "preference", "decision", "decisions", "previous", "prior", "earlier", "delete",
+        "forget", "history", "objectives", "named", "called", "former", "above",
+    ]);
+    let explicit = nexus_ai::budget::TaskClass::requests_proposal(body);
+    let domain = has(&["mining", "mine", "tritium", "deliver", "engineer", "engineers",
+        "engineering", "blueprint", "blueprints", "materials", "distributor", "exobiology", "exploration"]);
+    let independent = has(&["plan", "research", "mission", "upgrade", "unlock", "compare", "fit", "maximize"])
+        && !has(&["that", "those", "it", "them", "save", "edit", "change", "update", "replace"])
+        && (!after_memory || !has(&["this", "these", "other", "their", "its"])
+            && !words.iter().any(|word| ordinal(word).is_some()));
+    if !private && (crate::objectives::goal::work_order(body).is_some() || domain && (explicit || independent)) {
+        return None;
+    }
     let refers = has(&[
         "it", "its", "them", "their", "these", "those", "this", "that", "above", "former",
         "latter", "other", "earlier", "previous", "prior",
@@ -186,7 +203,8 @@ pub(super) fn parse(
     let local = has(&[
         "saved", "stored", "local", "memory", "remember", "recall", "named", "called",
     ]);
-    let write_or_history = has(&[
+    let write_or_history = (has(&["add", "create", "set"])
+        && !nexus_ai::budget::TaskClass::requests_proposal(body)) || has(&[
         "save",
         "forget",
         "delete",
@@ -194,9 +212,6 @@ pub(super) fn parse(
         "update",
         "change",
         "remove",
-        "add",
-        "create",
-        "set",
         "history",
         "previous",
         "yesterday",
@@ -216,8 +231,8 @@ pub(super) fn parse(
         || memory_category && (local || refers || write_or_history || mixed)
         || words.first().is_some_and(|word| word == "remember")
         || has(&["remember", "recall"]) && has(&["you"])
-        || after_memory && (refers || detail)
-        || local_followup && detail && refers)
+        || (after_memory && (refers || detail) || local_followup && detail && refers)
+            && (local || memory_category || !super::gameplay(body)))
         .then_some(Intent::Unsupported)
 }
 
@@ -426,14 +441,11 @@ fn show_assessment(
     if let Some(summary) = assessment.checklist_summary() {
         let _ = write!(answer, "\n{summary}");
     }
-    if let Some(lines) = memory.and_then(|memory| memory.mission_lines(objective.id)) {
+    if let Some(lines) = memory.filter(|m| m.has_current_mission(objective.id)).and_then(|memory| memory.mission_lines(objective.id)) {
         let _ = write!(answer, "\nAccepted mission\n{}", lines.join("\n"));
         if let Some(memory) = memory {
             if let Some(line) = crate::objectives::executive::DecisionContext::recovery_line(memory, assessment.revision, gameplay) {
                 let _ = write!(answer, "\n{line}");
-            }
-            for earlier in memory.earlier_missions(objective.id) {
-                let _ = write!(answer, "\nEarlier mission\n{}", earlier.join("\n"));
             }
         }
     }

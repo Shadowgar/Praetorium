@@ -12,6 +12,7 @@ use nexus_uplink::{ServiceStatus, UplinkStatus};
 /// What the services report, refreshed every frame while the page is open.
 #[derive(Debug, Clone)]
 pub struct StatusView {
+    pub receipts: [Vec<String>; 4],
     pub eddn_reception: crate::market::EddnReception,
     /// One line about the incoming EDDN feed (market service).
     pub eddn_feed: Option<String>,
@@ -23,6 +24,10 @@ pub struct StatusView {
 
 #[derive(Default)]
 pub struct AccountsUi {
+    review_owner: Option<String>,
+    archives: Option<(String,u64,Vec<nexus_uplink::HeldReport>)>,
+    review: Option<nexus_uplink::HeldReport>,
+    review_result: Option<&'static str>,
     edsm_key_input: String,
     inara_key_input: String,
     edsm_key_error: Option<&'static str>,
@@ -32,39 +37,106 @@ pub struct AccountsUi {
 }
 
 fn has_status(s: &ServiceStatus) -> bool {
-    s.enabled || s.queued > 0 || s.sent > 0 || s.failed > 0 || s.paused.is_some() || s.last_error.is_some()
+    s.enabled || s.last_success.is_some() || s.unresolved > 0 || s.queued > 0 || s.sent > 0 || s.failed > 0 || s.paused.is_some() || s.last_error.is_some()
 }
 
-fn upload_state(g: &mut Group, service: UploadService, acc: &Accounts, status: &StatusView) {
-    if !status.commander_ready && !crate::launch::isolated() {
-        g.content(|ui| { badge(ui, "Waiting for a commander", pal::gray()); });
-        return;
-    }
-    let transport = service.transport(&status.uplink);
-    let (label, color) = match service.state(acc, status.live_upload_source, crate::launch::isolated(), transport) {
-        UploadState::Isolated => ("Isolated", pal::gray()),
-        UploadState::Unavailable => ("Unavailable for a replay or screenshot run", pal::gray()),
-        UploadState::AwaitingOwnerApproval => ("Awaiting Praetorium owner approval", pal::warn()),
+pub(crate) fn upload_label(state: UploadState) -> (&'static str, egui::Color32) {
+    match state {
+        UploadState::Isolated => ("Local only", pal::gray()),
+        UploadState::Unavailable => ("No live session", pal::gray()),
         UploadState::AwaitingApplicationApproval => ("Awaiting application approval from Inara", pal::warn()),
         UploadState::Disabled => ("Disabled", pal::gray()),
         UploadState::MissingCommander => ("Enter your EDSM commander name", pal::warn()),
         UploadState::MissingKey => ("Missing API key", pal::warn()),
         UploadState::UnreadableKey => ("API key unreadable. Replace or remove the stored key.", pal::bad()),
-        UploadState::AwaitingConsent => ("Awaiting your consent for this run", pal::warn()),
+        UploadState::AwaitingConsent => ("Awaiting your consent for this commander and source", pal::warn()),
         UploadState::Paused => ("Paused", pal::warn()),
         UploadState::Ready => ("Ready. Waiting for eligible live game activity.", pal::dim()),
         UploadState::Connecting => ("Connecting to verify the Inara key", pal::dim()),
         UploadState::Active => ("Active", pal::good()),
         UploadState::Failed => ("Failed. Review the service message below.", pal::bad()),
+    }
+}
+
+fn upload_state(g: &mut Group, service: UploadService, acc: &Accounts, status: &StatusView) {
+    if !status.commander_ready && !crate::launch::local_only() {
+        g.content(|ui| { badge(ui, "Waiting for a commander", pal::gray()); });
+    }
+    let transport = service.transport(&status.uplink);
+    let report = service.reporting_status(
+        acc,
+        status.live_upload_source,
+        crate::launch::local_only(),
+        transport,
+        status.journal_version.as_deref(),
+    );
+    let (label, color) = upload_label(report.primary);
+    g.content(|ui| {
+        badge(ui, label, color);
+        if !report.restrictions.is_empty() {
+            footnote(ui, &report.restrictions.join(" "));
+        }
+    });
+    let endpoint=match service {
+        UploadService::Eddn=>nexus_uplink::eddn::UPLOAD_URL,
+        UploadService::Edsm=>nexus_uplink::edsm::JOURNAL_URL,
+        UploadService::Edastro=>nexus_uplink::edastro::JOURNAL_URL,
+        UploadService::Inara=>nexus_uplink::inara::API_URL,
     };
-    g.content(|ui| { badge(ui, label, color); });
+    let mode = report.mode.label();
+    g.content(|ui| {
+        footnote(ui,&format!("Outbound | {mode} | consent {} | {} queued | {} failed",if acc.upload_consent[service as usize]{"yes"}else{"no"},transport.queued,transport.failed));
+        if let Some(at) = transport.rules_checked {
+            let age = nexus_journal::Timestamp::now().0.saturating_sub(at.0);
+            let state = if (0..21600).contains(&age) { "current" } else { "refresh required before sending" };
+            footnote(ui, &format!("Provider event list checked {} · {state}", at.to_iso()));
+        }
+        if matches!(service, UploadService::Edsm) {
+            if transport.sent > 0 {
+                footnote(ui, "EDSM acknowledged events this run. Acknowledgements are separate from an explicit API key check.");
+            }
+            if transport.history.as_ref().is_some_and(|h| h.contains("including") && h.contains("without event-level history")) {
+                footnote(ui, "History is separate from live delivery. In combined totals, subtract records without event-level history from unresolved to get unresolved jumps. Skipped records are separate.");
+            }
+        }
+        if let Some(summary) = &transport.history {
+            footnote(ui, summary);
+        }
+        if transport.unresolved > 0 {
+            badge(ui,&format!("{} held · automatic resend blocked",transport.unresolved),pal::warn());
+            footnote(ui,"Held and failed counts can overlap. Review Quarantined reports for event, attempt and response details. An acknowledgement for another event does not resolve these records.");
+            if matches!(service, UploadService::Edastro) {
+                footnote(ui,"A batch receipt may confirm only some events. Individual outcomes remain unknown.");
+            }
+        }
+        if transport.enabled && !transport.transmitting && transport.queued == 0
+            && transport.paused.is_none() && (transport.last_error.is_none() || transport.recovered) {
+            footnote(ui, "Waiting for eligible gameplay.");
+        }
+        if transport.transmitting { badge(ui,"Transmitting",pal::cyan()); }
+        ui.push_id(service.name(),|ui|ui.collapsing("Transmission evidence",|ui|{
+            footnote(ui,endpoint);
+            if let Some(id)=crate::archive::source(service.name()){
+                footnote(ui,&format!("Source {id} · {} · {mode} · {}",service.name(),if transport.last_success.is_some(){"receipt available"}else{"no retained confirmation"}));
+            }
+            let rows=&status.receipts[service as usize];
+            if rows.is_empty(){footnote(ui,"No retained evidence for this commander.");}
+            for row in rows {footnote(ui,row);}
+        }));
+    });
     status_row(g, transport, service);
 }
 
 fn sharing_consent(g: &mut Group, service: UploadService, preferred: bool, acc: &mut Accounts, status: &StatusView) -> bool {
     let consent = service.consent(acc);
-    if preferred && service.approval() == Approval::Approved && status.live_upload_source && !crate::launch::isolated() {
-        g.switch(consent, "Allow sharing for this run", "Applies to eligible live events from the current journal source. Switch off to discard pending uploads.")
+    if preferred
+        && service.approval() == Approval::Approved
+        && status.live_upload_source
+        && !crate::launch::local_only()
+    {
+        g.switch(consent, "Allow sharing for this commander and source", "Persists across restarts and upgrades for this account and mode. History requires a separate recovery request. Switching off revokes recovery of pending uploads.")
+    } else if !status.live_upload_source {
+        false
     } else {
         std::mem::take(consent)
     }
@@ -78,12 +150,8 @@ fn status_row(g: &mut Group, s: &ServiceStatus, service: UploadService) {
     g.content(|ui| {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-            let sent = if service == UploadService::Edastro && s.sent > 0 {
-                format!("At least {} accepted", s.sent)
-            } else {
-                format!("{} sent", s.sent)
-            };
-            badge(ui, &sent, pal::good());
+            let sent = service.acknowledgement(s.sent);
+            badge(ui, &format!("This run · {sent}"), if s.sent > 0 { pal::good() } else { pal::dim() });
             if s.queued > 0 {
                 badge(ui, &format!("{} queued", s.queued), pal::cyan());
             }
@@ -91,7 +159,7 @@ fn status_row(g: &mut Group, s: &ServiceStatus, service: UploadService) {
                 badge(ui, &format!("{} failed", s.failed), pal::bad());
             }
             if let Some(t) = s.last_success {
-                ui.label(RichText::new(format!("Last accepted {}", ago(t))).size(size::FOOTNOTE).color(pal::dim()));
+                ui.label(RichText::new(format!("Last acknowledgement {}", ago(t))).size(size::FOOTNOTE).color(pal::dim()));
             }
         });
         if let Some(p) = &s.paused {
@@ -100,7 +168,7 @@ fn status_row(g: &mut Group, s: &ServiceStatus, service: UploadService) {
         if let Some(e) = &s.last_error {
             // An error the service has recovered from since is history: shown dimmed, with its age.
             let when = s.last_error_at.map(|t| format!(" ({})", ago(t))).unwrap_or_default();
-            let (text, col) = if s.recovered { (format!("Earlier{when}, since recovered: {e}"), pal::dim()) } else { (format!("{e}{when}"), pal::bad()) };
+            let (text, col) = if s.recovered { (format!("Later activity acknowledged · earlier issue{when} · {e}"), pal::dim()) } else { (format!("{e}{when}"), pal::bad()) };
             ui.add(egui::Label::new(RichText::new(text).size(size::FOOTNOTE).color(col)).wrap());
         }
     });
@@ -139,12 +207,26 @@ fn key_row(g: &mut Group, stored: &mut String, input: &mut String, error: &mut O
 
 fn link_row(g: &mut Group, text: &str, url: &str) {
     g.content(|ui| {
-        if crate::launch::isolated() {
-            footnote(ui, &format!("{text} — external links are disabled in isolated mode."));
+        if crate::launch::local_only() {
+            footnote(ui, &format!("{text} — external links are disabled in local-only mode."));
         } else {
             ui.hyperlink_to(format!("{text} {}", icon::ARROW_SQUARE_OUT), url);
         }
     });
+}
+
+pub(crate) fn inara_available(acc: &Accounts, status: &StatusView) -> bool {
+    status.commander_ready && matches!(
+        UploadService::Inara.state(acc, status.live_upload_source, crate::launch::local_only(), &status.uplink.inara),
+        UploadState::Ready | UploadState::Active | UploadState::Connecting | UploadState::Failed
+    )
+}
+
+fn inara_profile_url(url: &str) -> bool {
+    url.strip_prefix("https://inara.cz/elite/cmdr/").is_some_and(|tail| {
+        let id = tail.strip_suffix('/').unwrap_or(tail);
+        !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
+    })
 }
 
 /// Returns true if settings changed.
@@ -163,23 +245,20 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Opt
         });
     }, |ui| {
         widgets::card(ui, "Profile and sharing", |ui| {
-        if crate::launch::isolated() {
+        if crate::launch::offline() && !crate::launch::isolated() {
+            badge(ui, "Local only · ordinary profile", pal::dim());
+            footnote(ui, "The local journal remains available. Service traffic and external links are disabled for this run. Settings are saved to your usual profile.");
+        } else if crate::launch::local_only() {
             badge(ui, "Isolated test profile", pal::dim());
             footnote(ui, "Service traffic and external links are disabled. Settings are saved to the test profile. The default test profile is temporary, and an explicitly configured PRAETORIUM_HOME can be reused.");
         }
-        footnote(ui, &format!("Preferences and API keys belong to this app profile. New keys are {}. Sharing requires approval for the service and your consent for this run.", secrets::KEPT));
+        footnote(ui, &format!("Preferences and API keys belong to this app profile. New keys are {}. Sharing requires approval for the service and your consent for this commander and source.", secrets::KEPT));
         if cmdr_name.is_none() {
             footnote(ui, "You can save account names, keys and sharing preferences now.");
         }
         });
     });
     ui.add_space(widgets::GAP);
-    if let Some(cmdr_name) = cmdr_name
-        && acc.edsm_commander.is_empty()
-    {
-        acc.edsm_commander = cmdr_name.to_string();
-        changed = true;
-    }
     widgets::card(ui, "Frontier connection and records", frontier);
     ui.add_space(widgets::GAP);
     widgets::section(ui, "Service permissions and preferences");
@@ -189,8 +268,8 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Opt
                 group(ui, |g| {
                     if status.commander_ready {
                         changed |= g.switch(&mut acc.eddn_listen, "Receive the live market feed", "Every commander's station data, in real time.");
-                        g.content(|ui| footnote(ui, status.eddn_reception.label()));
                     }
+                    g.content(|ui| footnote(ui, status.eddn_reception.label()));
                     if let Some(f) = &status.eddn_feed {
                         g.content(|ui| {
                             ui.label(RichText::new(format!("{} {f}", icon::BROADCAST)).size(size::FOOTNOTE).color(pal::cyan()));
@@ -208,7 +287,7 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Opt
                             "Send nothing until you resume (also in the toolbar). What happens while paused is dropped, not sent later. Prices are only sent when you undock, so pausing while docked keeps a market you just found to yourself.",
                         );
                     }
-                    if g.switch(&mut acc.eddn_test_mode, "Test mode", "Use EDDN test schemas. Prerelease builds and game beta data also use test schemas.") {
+                    if g.switch(&mut acc.eddn_test_mode, "Test mode", "Use EDDN test schemas. Unqualified senders and non-live game data cannot use live schemas.") {
                         *UploadService::Eddn.consent(acc) = false;
                         changed = true;
                     }
@@ -227,7 +306,7 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Opt
                 });
             });
             widgets::evidence_details(ui, "EDGalaxyData", |ui| {
-                footnote(ui, crate::ai_tools::archive_status(crate::launch::isolated()));
+                footnote(ui, crate::ai_tools::archive_status(crate::launch::local_only()));
             });
         });
         c.add(|ui| {
@@ -247,6 +326,15 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Opt
                             changed = true;
                         }
                     });
+                    if let Some(name) = cmdr_name.filter(|name| !name.trim().is_empty() && acc.edsm_commander.trim().is_empty()) {
+                        g.content(|ui| {
+                            if widgets::button(ui, &format!("Use {name} for EDSM")).clicked() {
+                                acc.edsm_commander = name.to_owned();
+                                *UploadService::Edsm.consent(acc) = false;
+                                changed = true;
+                            }
+                        });
+                    }
                     g.row("In-game commander name", "Leave blank if it matches your EDSM account name.", |ui| {
                         let field = egui::TextEdit::singleline(&mut acc.edsm_journal_commander).desired_width(200.0).margin(egui::Margin::symmetric(10, 6));
                         if ui.add(field).changed() {
@@ -300,15 +388,13 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Opt
                     link_row(g, "Get your Inara API key", "https://inara.cz/elite/cmdr-settings-api/");
                     // Proof that it works: who Inara says the key belongs to, with a link to the profile.
                     let s = &status.uplink.inara;
-                    // Paused, nothing goes to Inara: not even the question of who the key belongs to.
-                    let paused = acc.inara_paused;
-                    if inara_consent && !acc.inara_api_key.is_empty() && !paused {
+                    if inara_available(acc, status) {
                         g.content(|ui| {
                             ui.horizontal_wrapped(|ui| {
                                 match (&s.account, s.checking) {
                                     (Some(a), _) => {
                                         ui.label(RichText::new(format!("{} Connected as CMDR {}", icon::CHECK_CIRCLE, a.name)).color(pal::good()));
-                                        if let Some(url) = &a.url {
+                                        if let Some(url) = a.url.as_deref().filter(|url| inara_profile_url(url)) {
                                             ui.hyperlink_to(format!("View your Inara profile {}", icon::ARROW_SQUARE_OUT), url);
                                         }
                                     }
@@ -317,11 +403,10 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Opt
                                         ui.label(RichText::new("Checking the key with Inara…").color(pal::dim()));
                                     }
                                     (None, false) => {
-                                        ui.label(RichText::new(if paused { "Not confirmed yet: sync is paused" } else { "Not confirmed yet" }).color(pal::dim()));
+                                        ui.label(RichText::new("Not confirmed yet").color(pal::dim()));
                                     }
                                 }
                                 if !s.checking
-                                    && !paused
                                     && widgets::button(ui, "Check again").on_hover_text("Asks Inara who this key belongs to (counts towards its limit of about 2 requests a minute)").clicked()
                                 {
                                     st.check_inara = true;
@@ -343,8 +428,8 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Opt
                                 )
                                 .wrap(),
                             );
-                            ui.hyperlink_to(format!("Contact Inara {}", icon::ARROW_SQUARE_OUT), "https://inara.cz/elite/cmdr/1/");
                         });
+                        link_row(g, "Contact Inara", "https://inara.cz/elite/cmdr/1/");
                     }
                     upload_state(g, UploadService::Inara, acc, status);
                 });
@@ -352,4 +437,74 @@ pub fn show(ui: &mut Ui, acc: &mut Accounts, st: &mut AccountsUi, cmdr_name: Opt
         });
     });
     changed
+}
+
+impl AccountsUi {
+    pub fn quarantine(&mut self, ui: &mut Ui, owner: Option<&str>, service: Option<&nexus_uplink::Uplink>) {
+        let owner = owner.filter(|_| service.is_some());
+        if self.review_owner.as_deref() != owner {
+            self.review_owner = owner.map(str::to_owned);
+            self.archives = None;
+            self.review = None;
+            self.review_result = None;
+        }
+        let Some((owner, service)) = owner.zip(service) else { return };
+        ui.collapsing("Quarantined reports", |ui| {
+            let mut rows=service.held_reports(owner);
+            let epoch=service.review_epoch();
+            if self.archives.as_ref().is_some_and(|(who,e,_)|who!=owner||*e!=epoch){self.archives=None;}
+            if ui.button("Inspect inactive reporting partitions").clicked(){
+                self.review=None;
+                self.archives=Some((owner.to_owned(),epoch,service.archived_reports(owner)));
+            }
+            if let Some((_,_,old))=&self.archives {
+                ui.label("Including readable held records from inactive accounts. No consent is restored. Unattributed or inaccessible records stay isolated.");
+                rows.extend(old.iter().cloned());
+            }
+            if self.review.as_ref().is_some_and(|r|!rows.contains(r)){self.review=None;}
+            ui.label("Current commander only. Compare the event reference with provider records before closing. No action here sends data.");
+            if let Some(msg)=self.review_result {ui.label(msg);}
+            if rows.is_empty(){ui.label("No held submissions available for review.");}
+            for row in rows {
+                ui.separator();
+                ui.label(&row.summary);
+                if self.review.as_ref()==Some(&row){
+                    ui.label("Closing permanently discards this queued payload. The local receipt remains. Delivery stays unverified.");
+                    if ui.button("Confirm closure without sending").clicked(){
+                        self.archives=None;
+                        self.review_result=Some(if service.retire_report(owner,&row){"Closed locally. No data sent."}else{"Closure failed. Check service status and refresh."});
+                        self.review=None;
+                    }
+                    if ui.button("Keep quarantined").clicked(){self.review=None;}
+                } else if ui.button("Review closure").clicked(){self.review=Some(row);self.review_result=None;}
+            }
+        });
+    }
+}
+
+#[test]
+fn viewing_accounts_keeps_blank_identity_and_obeys_service_holds() {
+    let mut screen = crate::interaction::Screen::new(900.0, 1600.0);
+    let mut acc = Accounts::default();
+    let mut st = AccountsUi::default();
+    let status = StatusView {
+        receipts: Default::default(), eddn_reception: crate::market::EddnReception::Disabled,
+        eddn_feed: None, uplink: Default::default(), commander_ready: true,
+        live_upload_source: false, journal_version: None,
+    };
+    screen.settle(|ui| {
+        assert!(!show(ui, &mut acc, &mut st, Some("Fixture"), &status, |_| {}));
+    });
+    assert!(acc.edsm_commander.is_empty());
+    assert!(!inara_available(&acc, &status));
+    assert!(!st.check_inara);
+}
+
+#[test]
+fn provider_links_only_open_an_inara_commander_profile() {
+    assert!(inara_profile_url("https://inara.cz/elite/cmdr/123/"));
+    for invalid in ["https://inara.cz/elite/cmdr/", "https://example.org/elite/cmdr/123",
+                    "https://inara.cz/elite/cmdr/123/other", "http://inara.cz/elite/cmdr/123"] {
+        assert!(!inara_profile_url(invalid));
+    }
 }

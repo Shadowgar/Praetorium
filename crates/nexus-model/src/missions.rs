@@ -40,8 +40,8 @@ pub struct Mission {
     pub count: Option<i64>,
     pub passenger_count: Option<i64>,
     pub passenger_type: Option<String>,
-    pub passenger_vips: bool,
-    pub passenger_wanted: bool,
+    pub passenger_vips: Option<bool>,
+    pub passenger_wanted: Option<bool>,
     pub redirected: bool,
     /// True if we only know this mission from the `Missions` login snapshot.
     pub details_unknown: bool,
@@ -50,6 +50,25 @@ pub struct Mission {
 }
 
 impl Mission {
+    pub fn destination_label(&self) -> String {
+        let system = self.destination_system.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let station = self.destination_station.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let settlement = self.destination_settlement.as_deref().map(str::trim)
+            .filter(|s| !s.is_empty() && !station.is_some_and(|name| name.eq_ignore_ascii_case(s)));
+        let places = [station, settlement].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+        match (places.is_empty(), system) {
+            (false, Some(system)) => format!("{places} ({system})"),
+            (false, None) => format!("{places} · system unknown"),
+            (true, Some(system)) => system.to_owned(),
+            (true, None) => "Destination unknown".into(),
+        }
+    }
+
+    pub fn passenger_risk(&self) -> String {
+        let flag=|v|match v {Some(true)=>"yes",Some(false)=>"no",None=>"unknown"};
+        format!("VIP {} · wanted {}",flag(self.passenger_vips),flag(self.passenger_wanted))
+    }
+
     pub fn is_massacre(&self) -> bool {
         self.name.to_ascii_lowercase().contains("massacre") && self.kill_count.is_some()
     }
@@ -58,8 +77,9 @@ impl Mission {
         self.kill_count.map(|k| (k - self.kills).max(0)).unwrap_or(0)
     }
 
-    pub fn is_done(&self) -> bool {
-        self.redirected || (self.is_massacre() && self.kills_remaining() == 0)
+    /// A locally estimated count is not a MissionCompleted receipt.
+    pub fn target_reached(&self) -> bool {
+        self.is_massacre() && self.kill_count.is_some_and(|n| n > 0 && self.kills >= n)
     }
 
     pub fn seconds_left(&self, now: Timestamp) -> Option<i64> {
@@ -88,11 +108,14 @@ pub struct StackFaction {
     pub reward: i64,
 }
 
-/// All massacre missions against one target faction.
+/// Massacre missions sharing the same faction, destination and named target.
 #[derive(Debug, Clone, Default)]
 pub struct MassacreStack {
     pub target_faction: String,
     pub target_system: Option<String>,
+    pub target_pilot: Option<String>,
+    pub missing_rewards: usize,
+    pub missing_deadlines: usize,
     pub givers: Vec<StackFaction>,
     pub total_reward: i64,
     pub missions: usize,
@@ -106,6 +129,7 @@ pub struct MassacreStack {
 pub struct Missions {
     pub active: BTreeMap<u64, Mission>,
     pub history: Vec<MissionRecord>,
+    last_bounty: Option<(Timestamp,String,String,String,i64)>,
 }
 
 impl Missions {
@@ -123,7 +147,7 @@ impl Missions {
             if s.expires > 0 {
                 e.expiry = Some(Timestamp(ts.0 + s.expires));
             } else if e.redirected {
-                // Its objective is done and the game lists it with no deadline: it's paid when handed in, after its
+                // A redirect plus an explicit zero expiry retires the displayed timer, even after the
                 // original deadline too. (On-foot missions keep a deadline after their redirect, and are listed with it.)
                 e.expiry = None;
             }
@@ -159,8 +183,8 @@ impl Missions {
                 count: a.count,
                 passenger_count: a.passenger_count,
                 passenger_type: a.passenger_type.clone(),
-                passenger_vips: a.passenger_vips.unwrap_or(false),
-                passenger_wanted: a.passenger_wanted.unwrap_or(false),
+                passenger_vips: a.passenger_vips,
+                passenger_wanted: a.passenger_wanted,
                 redirected: false,
                 details_unknown: false,
                 cargo_delivered: 0,
@@ -198,29 +222,34 @@ impl Missions {
     pub fn on_redirected(&mut self, r: &ev::MissionRedirected) -> Option<&Mission> {
         let m = self.active.get_mut(&r.mission_id)?;
         m.redirected = true;
-        if r.new_destination_system.is_some() {
-            m.destination_system = r.new_destination_system.clone();
-        }
-        if r.new_destination_station.is_some() {
-            m.destination_station = r.new_destination_station.clone();
-        }
-        if let Some(k) = m.kill_count {
-            m.kills = k;
-        }
+        // The redirect describes the next leg. Never pair its system with an
+        // earlier station or settlement, even if the system name repeats.
+        m.destination_system = r.new_destination_system.clone().filter(|s| !s.trim().is_empty());
+        m.destination_station = r.new_destination_station.clone().filter(|s| !s.trim().is_empty());
+        m.destination_settlement = None;
+        // A diversion or a return instruction does not attest a kill or a payout.
         Some(m)
     }
 
     /// A kill counts once per issuing faction: for every faction with an unfinished massacre
     /// mission against the victim's faction, the oldest such mission gets the kill.
     /// Returns the missions that just reached their kill count.
-    pub fn on_bounty(&mut self, b: &ev::Bounty) -> Vec<u64> {
+    pub fn on_bounty(&mut self, b: &ev::Bounty, system:&str, ts:Timestamp) -> Vec<u64> {
         let Some(victim) = b.victim_faction.as_deref() else { return Vec::new() };
+        if system.trim().is_empty() || victim.trim().is_empty(){return vec![];}
+        let stamp=(ts,system.to_owned(),victim.to_owned(),b.target.clone().unwrap_or_default(),b.total_reward.or(b.reward).unwrap_or(0));
+        if self.last_bounty.as_ref().is_some_and(|prev|prev==&stamp || prev.0>ts){return vec![];}
+        self.last_bounty=Some(stamp);
         let mut credited_factions: Vec<String> = Vec::new();
         let mut finished = Vec::new();
         let mut ids: Vec<(Timestamp, u64)> = self
             .active
             .values()
-            .filter(|m| m.is_massacre() && !m.is_done() && m.target_faction.as_deref() == Some(victim))
+            .filter(|m| m.is_massacre() && !m.redirected && m.kills_remaining() > 0 && m.target_faction.as_deref() == Some(victim)
+                && !m.details_unknown && !m.faction.trim().is_empty() && m.accepted<=ts
+                && m.expiry.is_some_and(|expiry|ts<expiry)
+                && m.destination_system.as_deref()==Some(system)
+                && m.target.as_ref().is_none_or(|t|b.pilot_name.as_ref()==Some(t)))
             .map(|m| (m.accepted, m.id))
             .collect();
         ids.sort();
@@ -246,15 +275,23 @@ impl Missions {
     }
 
     pub fn massacre_stacks(&self) -> Vec<MassacreStack> {
-        let mut by_target: BTreeMap<String, MassacreStack> = BTreeMap::new();
-        for m in self.active.values().filter(|m| m.is_massacre()) {
+        self.massacre_stacks_at(Timestamp::default())
+    }
+
+    pub fn massacre_stacks_at(&self, now: Timestamp) -> Vec<MassacreStack> {
+        let mut by_target = BTreeMap::new();
+        for m in self.active.values().filter(|m| m.is_massacre() && !m.redirected
+            && m.expiry.is_none_or(|expiry| expiry > now)) {
             let target = m.target_faction.clone().unwrap_or_else(|| "Unknown".into());
-            let stack = by_target.entry(target.clone()).or_insert_with(|| MassacreStack {
+            let stack = by_target.entry((target.clone(), m.destination_system.clone(), m.target.clone())).or_insert_with(|| MassacreStack {
                 target_faction: target,
                 target_system: m.destination_system.clone(),
+                target_pilot: m.target.clone(),
                 ..Default::default()
             });
             stack.missions += 1;
+            stack.missing_rewards += usize::from(m.reward.is_none());
+            stack.missing_deadlines += usize::from(m.expiry.is_none());
             stack.total_reward += m.reward.unwrap_or(0);
             let giver = match stack.givers.iter_mut().position(|g| g.faction == m.faction) {
                 Some(i) => &mut stack.givers[i],
@@ -292,11 +329,109 @@ mod tests {
             name: "Mission_MassacreWing".into(),
             mission_id: id,
             target_faction: Some("Pirates".into()),
+            expiry: Some("2026-11-01T12:00:00Z".into()),
+            destination_system:Some("Sys".into()),
             kill_count: Some(kills),
             reward: Some(10_000_000),
             ..Default::default()
         };
         ms.on_accepted(&a, Timestamp(ts), "Sys", None);
+    }
+
+    #[test]
+    fn current_stacks_separate_pilots_deadlines_and_unknown_rewards() {
+        let mut ms = Missions::default();
+        for id in 1..=4 { accept(&mut ms, id, "Union", 3, 1); }
+        ms.active.get_mut(&1).unwrap().expiry = Some(Timestamp(10));
+        ms.active.get_mut(&2).unwrap().redirected = true;
+        let third = ms.active.get_mut(&3).unwrap();
+        third.target = Some("Pilot".into());
+        third.reward = None;
+        third.expiry = None;
+        let current = ms.massacre_stacks_at(Timestamp(10));
+        assert_eq!(current.len(), 2);
+        assert_eq!(current[0].missing_rewards, 0);
+        assert_eq!(current[0].kills_remaining, 3);
+        assert_eq!(current[1].target_pilot.as_deref(), Some("Pilot"));
+        assert_eq!((current[1].missing_rewards, current[1].missing_deadlines), (1, 1));
+        assert_eq!(ms.active.len(), 4);
+    }
+
+    #[test]
+    fn ambiguous_expired_and_duplicate_bounties_do_not_complete(){
+        let mut ms=Missions::default();
+        accept(&mut ms,1,"A",2,1);
+        accept(&mut ms,2,"B",1,2);
+        ms.active.get_mut(&2).unwrap().destination_system=Some("Other".into());
+        let b=ev::Bounty{victim_faction:Some("Pirates".into()),..Default::default()};
+        assert_eq!(ms.massacre_stacks().len(),2);
+        for system in ["","Sys","Sys"]{assert!(ms.on_bounty(&b,system,Timestamp(3)).is_empty());}
+        assert_eq!(ms.active[&1].kills,1);
+        assert_eq!(ms.active[&2].kills,0);
+        ms.active.get_mut(&1).unwrap().expiry=Some(Timestamp(4));
+        assert!(ms.on_bounty(&b,"Sys",Timestamp(4)).is_empty());
+        assert_eq!(ms.active[&1].passenger_risk(),"VIP unknown · wanted unknown");
+    }
+
+    #[test]
+    fn redirect_keeps_only_the_reported_destination_and_passenger_risk() {
+        let mut ms = Missions::default();
+        let mission = Mission {
+            id: 9, destination_system: Some("Sol".into()), destination_settlement: Some("First".into()),
+            passenger_wanted: Some(true), passenger_count: Some(4), ..Default::default()
+        };
+        assert_eq!(mission.destination_label(), "First (Sol)");
+        ms.active.insert(9, mission);
+        for (system, station, expected) in [
+            (Some("Sol"), None, "Sol"),
+            (Some("Colonia"), Some("Port"), "Port (Colonia)"),
+            (None, Some("Next"), "Next · system unknown"),
+            (Some(" "), None, "Destination unknown"),
+        ] {
+            let current = ms.on_redirected(&ev::MissionRedirected {
+                mission_id: 9, new_destination_system: system.map(str::to_owned),
+                new_destination_station: station.map(str::to_owned), ..Default::default()
+            }).unwrap();
+            assert_eq!(current.destination_label(), expected);
+            assert!(current.passenger_risk().contains("wanted yes"));
+        }
+    }
+
+    #[test]
+    fn a_redirect_never_manufactures_missing_kills() {
+        let mut ms = Missions::default();
+        accept(&mut ms, 7, "A", 3, 1);
+        ms.active.get_mut(&7).unwrap().destination_station = Some("Old".into());
+        ms.on_redirected(&ev::MissionRedirected {
+            mission_id: 7, new_destination_system: Some("Elsewhere".into()), ..Default::default()
+        });
+        let b = ev::Bounty { victim_faction: Some("Pirates".into()), ..Default::default() };
+        for system in ["Sys", "Elsewhere"] {
+            assert!(ms.on_bounty(&b, system, Timestamp(2)).is_empty());
+        }
+        let m = &ms.active[&7];
+        assert_eq!(m.kills, 0);
+        assert!(!m.target_reached() && m.destination_station.is_none());
+        assert!(ms.massacre_stacks().is_empty());
+    }
+
+    #[test]
+    fn passenger_disclosures_survive_login_without_defaulting_missing_evidence() {
+        for (vip, wanted, expected) in [
+            (None, None, "VIP unknown · wanted unknown"),
+            (Some(false), Some(true), "VIP no · wanted yes"),
+            (Some(true), Some(false), "VIP yes · wanted no"),
+        ] {
+            let mut ms = Missions::default();
+            let acceptance = ev::MissionAccepted {
+                mission_id: 7, name: "Mission_Passenger".into(), passenger_count: Some(2),
+                passenger_vips: vip, passenger_wanted: wanted, ..Default::default()
+            };
+            ms.on_accepted(&acceptance, Timestamp(1), "Sys", None);
+            let active = vec![ev::MissionSummary { mission_id: 7, expires: 60, ..Default::default() }];
+            ms.on_snapshot(&ev::Missions { active, ..Default::default() }, Timestamp(2));
+            assert_eq!(ms.active[&7].passenger_risk(), expected);
+        }
     }
 
     #[test]
@@ -306,13 +441,13 @@ mod tests {
         accept(&mut ms, 2, "A", 3, 2);
         accept(&mut ms, 3, "B", 4, 3);
         let bounty = ev::Bounty { victim_faction: Some("Pirates".into()), ..Default::default() };
-        ms.on_bounty(&bounty);
+        ms.on_bounty(&bounty,"Sys",Timestamp(5));
         assert_eq!(ms.active[&1].kills, 1);
         assert_eq!(ms.active[&2].kills, 0, "same faction's second mission waits");
         assert_eq!(ms.active[&3].kills, 1);
-        let done = ms.on_bounty(&bounty);
+        let done = ms.on_bounty(&bounty,"Sys",Timestamp(6));
         assert_eq!(done, vec![1]);
-        ms.on_bounty(&bounty);
+        ms.on_bounty(&bounty,"Sys",Timestamp(7));
         assert_eq!(ms.active[&2].kills, 1, "faction A moves to its next mission");
         let stacks = ms.massacre_stacks();
         assert_eq!(stacks.len(), 1);

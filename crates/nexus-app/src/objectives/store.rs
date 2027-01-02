@@ -61,6 +61,8 @@ pub(super) enum StorageAction {
     RecoverV3,
     RollbackV3,
     RestoreV3,
+    PrepareAlpha35,
+    PrepareAlpha36,
 }
 
 pub(super) fn offline(profile: &Path, action: StorageAction) -> Result<&'static str, Error> {
@@ -114,7 +116,7 @@ impl ProfileStore {
             *self = Self::Legacy(Store::initialize(path)?);
         }
         match self {
-            Self::Legacy(store) => store.update_checked(scope, edit, at, observe, authorize_write),
+            Self::Legacy(store) => store.update_checked(scope, edit, at, observe, authorize_write, guard_commit),
             Self::Relational(store) => {
                 store.update_with_missions(scope, edit, at, observe, authorize_write, mission_context, guard_commit)
             }
@@ -231,16 +233,17 @@ impl Store {
         at: Timestamp,
         observe: impl FnOnce(&mut Memory) -> Outcome<bool>,
     ) -> Result<Snapshot, Error> {
-        self.update_checked(scope, edit, at, observe, || Ok(()))
+        self.update_checked(scope, edit, at, observe, || Ok(()), || Ok(()))
     }
 
-    fn update_checked(
+    fn update_checked<Guard>(
         &mut self,
         scope: &Scope,
         edit: Option<(i64, Command)>,
         at: Timestamp,
         observe: impl FnOnce(&mut Memory) -> Outcome<bool>,
         authorize_write: impl FnOnce() -> Result<(), Error>,
+        guard_commit: impl FnOnce() -> Result<Guard, Error>,
     ) -> Result<Snapshot, Error> {
         let tx = self
             .0
@@ -293,6 +296,7 @@ impl Store {
         } else {
             revision
         };
+        let _guard = guard_commit()?;
         tx.commit()?;
         Ok(Snapshot { revision, memory })
     }

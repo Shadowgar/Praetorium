@@ -30,6 +30,8 @@
 //! ```
 
 mod bodies;
+mod identity;
+pub use identity::IdentityObservation;
 mod commodities;
 mod conflicts;
 mod convert;
@@ -148,6 +150,11 @@ impl GalaxyDb {
     }
 
     pub fn open_with(path: impl AsRef<Path>, opts: GalaxyOptions) -> Result<GalaxyDb> {
+        Self::open_reporting(path, opts, |_| {})
+    }
+
+    /// Reports actual initialization stages without estimating recovery time or changing the store.
+    pub fn open_reporting(path: impl AsRef<Path>, opts: GalaxyOptions, mut progress: impl FnMut(&'static str)) -> Result<GalaxyDb> {
         let path = path.as_ref().to_path_buf();
         if let Some(dir) = path.parent()
             && !dir.as_os_str().is_empty()
@@ -155,7 +162,18 @@ impl GalaxyDb {
             std::fs::create_dir_all(dir)?;
         }
         let shared = Arc::new(Shared::default());
-        let conn = schema::open_writer(&path, &shared)?;
+        let conn = match schema::open_writer(&path, &shared, &mut progress) {
+            Err(GalaxyError::Sqlite(e)) if matches!(e.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)) => {
+                // SQLite has already applied its busy timeout. Retry once after the failed
+                // transaction and connection have dropped, before starting the writer.
+                progress("Galaxy database busy · waiting to retry once");
+                tracing::warn!("galaxy open busy, retrying once");
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                schema::open_writer(&path, &shared, &mut progress)?
+            }
+            other => other?,
+        };
+        progress("Starting galaxy writer");
         let (tx, rx) = crossbeam_channel::unbounded();
         let w = writer::Writer::new(conn, rx, shared.clone(), opts.clone());
         let handle = std::thread::Builder::new()
@@ -243,13 +261,20 @@ impl GalaxyDb {
         rx.recv().map_err(|_| GalaxyError::WriterGone)?
     }
 
+    /// Retry WAL maintenance without resubmitting any import or discarding committed data.
+    pub fn checkpoint_wal(&self) -> Result<()> {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        self.send(WriterMsg::Checkpoint(tx))?;
+        rx.recv().map_err(|_| GalaxyError::WriterGone)?
+    }
+
     /// Write messages waiting in the channel or still in the writer's current batch.
     pub fn pending(&self) -> usize {
         self.inner.tx.as_ref().map_or(0, Sender::len) + self.inner.shared.active_writes.load(Ordering::Relaxed)
     }
 
     /// Streams a Spansh dump (gzip or plain JSON, one record per line) into the database with
-    /// bounded memory. `progress` is called after every chunk (~24 MB of JSON); return `false` to
+    /// bounded memory. `progress` is called after every chunk (~4 MiB of JSON); return `false` to
     /// cancel (what was read so far stays imported). Blocks the calling thread; run it off the UI
     /// thread. Live ingestion continues in parallel through the same writer.
     pub fn import_spansh_dump<R: Read>(
@@ -258,7 +283,7 @@ impl GalaxyDb {
         progress: impl FnMut(&ImportProgress) -> bool,
     ) -> Result<ImportSummary> {
         let tx = self.inner.tx.as_ref().ok_or(GalaxyError::WriterGone)?;
-        spansh::import(tx, &self.inner.shared, reader, progress)
+        spansh::import(tx, &self.inner.shared, self.path(), reader, progress)
     }
 
     /// Receives a [`MarketUpdate`] after each committed live (EDDN / journal) market snapshot.

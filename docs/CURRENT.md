@@ -1,10 +1,139 @@
-# Current development checkpoint · ALPHA-16 playable · 13 December 2026
+# Praetorium development checkpoint
+
+## RECOVERY-01 · M1 source work after Alpha.38
+
+Companion itineraries resume from private commander and journal checkpoints when the arrival history matches. Missed objective stops remain due across refill detours. Dashboard separates confirmed visits from gaps in the journal. Local fuel comparisons use a 10% tank reserve or a higher configured Exact reserve. Commander review and explicit plotting remain required. Live ship, fuel and station access checks remain open.
+
+Draft PR #69 remains on HOLD. Alert delivery follows the current journal and commander. Changing ships retires Exact and Neutron plots. Logbook flags events added after a search. Display choices reopen without carrying journal searches or raw selections across scopes. Navigation separates skipped stops from visits, tracks repeated arrivals and retires plans on confirmed carrier replacement. Dashboard and full Ask share selected context. Ship instruments distinguish retained Status. Display reset reopens navigation groups and Manage favorites includes Welcome / About. Windows offline app tests passed 788 with 18 ignored through b978cf9. The final compact Objective changes passed 30 focused checks. Live operation and matched native parity remain open.
+
+Flight plots now retire after changed range, unladen mass, tank capacity or cargo. Compact Environment distinguishes earlier and undated scans. Objectives continues pending journal batches after the last running goal stops, withholds partial recommendations and returns narrow reviews to Mission. Logbook retries unavailable lines and copies original JSON or raw text.
+
+Installed Alpha.38 and rollback remain unchanged. No acceptance or advancement.
+
+## RECOVERY-01 · Alpha.31 development
+
+Continue [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) from 0fc2d34f32708c9ab30e97babbbc0d31b212ebe4. Integrated M1 operation and native dual parity remain on HOLD. Retain all 202 obligations, specialist gates, approved designs and STR-14. No acceptance, release, merge or advancement.
+
+## Historical RECOVERY-01 · Alpha.30 development
+
+Continue [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) from 845f67fb419b9c4b61092011b7ba232aadb11319. Integrated M1 operation and dual parity remain the first open gate. Retain all 202 requirements, specialist gates, approved native references and STR-14. HOLD pending independent review and owner acceptance. No release, merge or advancement.
+
+Selecting a mission opens its preview in Objectives. Review the destination and steps, then accept or close it. Opening the shopping list returns to the top of Fleet. Choose a workshop to preview travel after acquiring the equipment. The Exact plotter uses the projected build before new engineering. The final range is a comparison only. Confirm the departure system, tank, scoop, cargo and workshop access. Select “Assume cargo unloaded” only for an empty-hold scenario. Return to active ship restores the previous plot options. Workshop previews cannot replace a live route.
+
+## Historical RECOVERY-01 · Alpha.29 development
+
+Continue [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) from 18ad16bbdb7d75a42b124cbb8c8fe69ccb550d79. HOLD remains in force for RECOVERY-01 and integrated M1. Keep all 202 requirements, original specialist gates, approved native references, parity inventories and STR-14. No merge, release or advancement.
+
+Ask “Compare income within 45 minutes without combat” for a local preview. With an income objective active, try “Replan my income objective within 30 minutes ship 41 destination Trakath budget 5 million Cr”. Substitute your ship ID, system and spending ceiling. A preview can narrow existing conditions. Conflicting choices need a separate review. Add “and propose an objective” for a draft. Review the saved objective and any mission separately in Objectives. Check live prices, fuel and rebuy before accepting. Recorded cash flow does not establish future profit.
+
+In Fleet, review the proposed build before committing. Inspect “Progress, materials and access” for outstanding work and “Workshop route options” for navigation. Check stock, access and actual rolls in game. A route preview proves no purchase or installation. Use “Codex Price conflict” to inspect disputed prices or “Codex FSD Injection” for synthesis ingredients.
+
+## Historical RECOVERY-01 · Alpha.28 development
+
+Continue [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) from [Alpha.27](https://github.com/Shadowgar/Praetorium/commit/db0bf7c31a3e01cac7b88a08b826417dcbbf6ad4). All 202 original requirements, approved native designs, acceptance gates and STR-14 remain in force. Recovery and integrated M1 remain open. No advancement, merge or public release.
+
+Ask “Compare income without combat within 90 minutes” to inspect local evidence. “Replan my income objective within 30 minutes” previews a tighter limit. Review a fitting offer in Fleet before committing. Find stations requires a separate search. “Codex Felicity Farseer” looks up the workshop. Check access and stock in game.
+
+## Historical RECOVERY-01 · Alpha.27 development
+
+Continue [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) from [Alpha.26](https://github.com/Shadowgar/Praetorium/commit/44ed6908eed4fdba059f4f5650436255780209e3). All 202 original requirements, design and functional inventories, qualification gates and STR-14 remain in force. Recovery and M1 are open. No merge, public release or advancement.
+
+Ask “Compare mining and trading by net credits per hour within 2 hours” to inspect recorded single-activity cash flow. Add “and propose a mission” to review an income objective before choosing a current mission separately. Check installed equipment in Fleet. Search local references with “Codex Python”. Accounts & Sync can inspect readable inactive partitions for the verified commander. Local closure discards the selected held payload permanently after confirmation and leaves delivery unknown.
+
+## Historical RECOVERY-01 · Alpha.26 development
+
+This continues [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) from [f88358e](https://github.com/Shadowgar/Praetorium/commit/f88358e78cc260f9366b2329355724b62c0d9e29). Keep all 202 original requirements, approved native references and STR-14. Recovery and M1 remain open. No release, merge or advancement.
+
+Use Accounts & Sync → Quarantined reports for the current commander and attached accounts. Check the event and batch reference against provider evidence. Keep an uncertain submission on disk or explicitly confirm local closure. Closing deletes the queued payload, keeps a local receipt and does not retry or assert acceptance. Offline runs do not attach reporting queues.
+
+Ask supports shield minimums in MJ and a maximum boost speed priority. Check projected figures and sourcing in Fleet. Review equipment and reserve before accepting an objective. An older order without hatch evidence needs a fresh comparison. The local Codex indexes the bundled guides and personal journal observations. A publication or indexing date alone cannot establish current stock, unlocks or compatibility.
+
+## Historical RECOVERY-01 · Alpha.25 development · 27 December 2026
+
+Continue the existing assignment on [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) from [Alpha.24](https://github.com/Shadowgar/Praetorium/commit/5e98a9f5696e61a003249a37d8b002a0ee53bc1f). Preserve all 202 requirements and approved native designs. M1 integrated operation and both parity inventories remain open. STR-14 remains deferred. No authorization for advancement, merge or release. Earlier directions below are historical where superseded.
+
+The ordinary Alpha.25 installation corresponds to [63fd5af](https://github.com/Shadowgar/Praetorium/commit/63fd5af3cb49d6d989fa80e93d1a1b529cefb5a2). Subsequent source changes distinguish pending commander login, reuse Fleet slot names, refine capacity and rebuy checks, apply distance limits before ranking Vista outlets, and clarify local reassessment and reference text. The installed fitting reply can still quote a catalogue estimate for an unchanged owned ship. Use its journal rebuy in Fleet.
+
+Queue mutations and acknowledgements are partitioned by authorization. SQLite retains interrupted claims and ambiguous batch payloads. Local receipts distinguish individual results from batch evidence. The receipt file is a bounded display cache. Never replay a quarantined submission without reconciliation. Older deleted payloads cannot be recovered from a receipt.
+
+The local Codex, expedition planner and outfitting solver share evidence with Ask. Fitting proposals include specific modules, modifications, estimated material needs, budget and rebuy. Review of a later matching loadout still requires owner sign-off. Older clients cannot interpret new fitting orders. Preserve the profile before downgrading. Unsupported constraints, missing inventory anchors and stale telemetry must remain visible.
+
+Still open are full native comparisons, end-to-end external qualification, provider reconciliation, broader research and economic coverage, complete equipment optimization and real acquisition through redemption. No live upload, hosted AI, game automation or milestone acceptance is part of this checkpoint.
+
+## Historical RECOVERY-01 · Alpha.24 development
+
+The owner accepted AUDIT-RECOVERY-01 and its revised sequence on 26 December 2026. Authorization covers RECOVERY-01 only. Preserve all 202 original requirements, acceptance gates, approved native designs, scoped decisions and provider restrictions. M1 integrated operation and dual parity remain the first open gate. Preserve STR-14, live gameplay and hosted comparison as separate outstanding decisions or qualifications. No milestone advancement, subsequent assignment, release or merge is authorized. Earlier holds and next steps below are historical wherever they conflict with this decision.
+
+Draft PR #69 continues from application 7e09e13 through the published governance commit 9f348d6. Recovered the 17 interrupted edits and retained the ordinary Rust/egui client. Review the shared paths in sync/policy, nexus-uplink, objectives/mission, objectives/valuation, archive, refit and ai_tools. Accounts distinguishes opt-in, preferences, pause and provider restrictions. Old unscoped queues and interrupted sends cannot authorize replay. Inara application approval remains outstanding.
+
+The current scope supports selected expedition, Codex, engineer and fitting questions. General multi-constraint missions, complete provider coverage, full encyclopedia, comprehensive ship variants and acquisition tracking remain open. A synthetic receipt cannot prove external acceptance or downstream visibility. Review against every original criterion before further authorization.
+
+## Historical audit checkpoint · 26 December 2026
+
+The reviewed application is 0.1.0-alpha.23 at [f4d3d32](https://github.com/Shadowgar/Praetorium/commit/f4d3d326313b97fd6c61753825fbe7be7ef9db27). The subsequent [7e09e13](https://github.com/Shadowgar/Praetorium/commit/7e09e1332f15e49bf87f2778a5d08fe2be43ecc8) checkpoint changes documentation only. [PR #69](https://github.com/Shadowgar/Praetorium/pull/69) remains a draft. Integrated baseline acceptance, visual and functional parity, reporting authorization and pending delivery across restart, broader integrations, planning and gameplay qualification remain open. No Alpha.24 delivery or milestone closure is claimed.
+
+Development is held for independent technical review and owner decision. Earlier phase labels and next-step instructions below are historical. The full scope includes 181 specialist requirements, six external integration requirements, six Codex requirements and nine shipbuilding requirements. No new implementation, merge or release is authorized here.
+
+See [permanent governance](../AGENTS.md).
+
+## Single-user development alpha (22 December 2026)
+
+Maintain one current ordinary Windows build and one normal commander profile. Update the application in place and preserve credentials, settings, objectives, history and commander data. Keep all implemented features available during ordinary gameplay under existing provider consent and resource controls. Do not maintain protected installations, isolated candidates or profiles, review-only launches or recurring profile manifests. Preserve historical evidence. This policy supersedes conflicting build and profile instructions below and in earlier records.
+
+## M3-04 integrated qualification open (26 December 2026)
+
+M3-03 accepted in scope. [Gameplay evidence, limitations and qualification record](M3-04.md). Keep the ordinary Alpha.23 build unchanged. No post-build gameplay session was available at inspection. Historical sale and cost limitations need independent review. M3 exit remains pending.
+
+## M3-03 history (26 December 2026)
+
+Owner accepted M3-02. [Survey income and redemption evidence](M3-03.md) covers ordinary Windows alpha.23 source f4d3d326313b97fd6c61753825fbe7be7ef9db27 on draft PR 69. Retain actual gameplay, hosted comparison and all open M1 and provider obligations. No M3 exit or release.
+
+## M3-02 history (26 December 2026)
+
+M3-01 passed independent scoped technical review. [Engineering readiness and focused evidence](M3-02.md) covers the current ordinary Windows alpha.22 source 08352cc1745af1b7563dd0a86568a7d90d463eeb on draft PR 69. Keep M1 gameplay and parity obligations, M2 access decisions and the 05B mission lifecycle open where applicable. No M3 exit or public release.
+
+## M3-01 history (26 December 2026)
+
+The owner closed M2 within its existing integration reliability scope and dispatched M3-01 only. Preserve all provider and M1 holds. [Commander-relative evidence, valuation and mission continuity](M3-01.md) on draft [PR #69](https://github.com/Shadowgar/Praetorium/pull/69). Ordinary Windows alpha.21 source bbd131350a4ec4e722859ea649e34d47d83122ac. No full M3 or gameplay acceptance.
+
+## M2-03 history (24 December 2026)
+
+[Provider qualification, outage recovery and M2 exit assessment](M2-03.md) on draft [PR #69](https://github.com/Shadowgar/Praetorium/pull/69). M2-02 passed scoped technical review at 63acf64. Ordinary Windows alpha.20 source e20ebab63bc91422e43411452d9869ed51aea5d8. Recommend closure of the existing integration milestone subject to independent review and owner decision. Retain M1 acceptance and provider holds. No M3 start.
+
+## M2-02 history (22 December 2026)
+
+[Inbound identity, freshness and fallback](M2-02.md) on draft [PR #69](https://github.com/Shadowgar/Praetorium/pull/69). M2-01 passed scoped technical review at 0231fa8. M2-02 source d8ba2ae8ffca848231e0ee1c06e994d09bece2eb includes 35247e9. One ordinary Windows alpha.19 update. M1 and M2 remain open. No new live authorization, release or M3 start.
+
+## M2-01 history (22 December 2026)
+
+[Provider reliability and verification](M2-01.md) on draft [PR #69](https://github.com/Shadowgar/Praetorium/pull/69). Ordinary 0.1.0-alpha.18 source [f399c2a](https://github.com/Shadowgar/Praetorium/commit/f399c2a6bb2012cbfe893fdc1883b67d88b87478). Existing approvals and session consent still apply. No new reporting authorization. M2 remains open.
+
+M1-05 mining observations support session tracking, prospecting, refining, inventory, statistics, carrier countdown and location research. Keep the twelve findings under existing mission, evidence, readiness, mining, carrier and presentation requirements. Continue the outstanding gameplay checks below independently. No M3 start.
+
+## M1-05 owner gameplay
+
+[Draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) at [189b1f5](https://github.com/Shadowgar/Praetorium/commit/189b1f55905ff83ee6e5f3d0c0d38c70d89a302a) combines travel and body continuity, Logbook scrolling and completed-sample replay protection in 0.1.0-alpha.17. M1-01 through M1-04 have scoped technical clearance. Ordinary gameplay acceptance remains pending.
+
+Check cold commander, ship and location, compare options and accept one objective. Follow it through travel, landing, sampling and restart across Dashboard, Ask, Objectives and Logbook. Check route changes, neutron warnings when encountered, alert acknowledgement and speech. Verify unsold value before an itemised Vista sale and a single recorded payout after restart. Leave unobserved cases open.
+
+Track the separate colonisation ship-ownership failure, Phase 06, A1-A7 and both parity inventories until verified or explicitly dispositioned by the owner. Keep #69 draft and unmerged.
+
+## Historical alpha.16 checkpoint (13 December 2026)
+
+## Dashboard R12 · 20 December 2026 · integrated review blocked
+
+Phase 12 received scoped independent technical acceptance and explicit owner approval at `15c6985da412c98e94551741dfb8abef598e07d3`. [Local candidate, dual registers and open gates](design/unified-command-workspace/dashboard-r12/dual/README.md) · [Protected dependencies](design/unified-command-workspace/dashboard-r12/dual/BLOCKERS.md) · [Recovery register](design/unified-command-workspace/dashboard-r12/RECOVERY.md). Phase 06 gameplay and integrated acceptance remain open. Preserve alpha.16, the protected playable, all 181 requirements, deferrals and previous approvals. Keep PR #69 draft and unrelated roadmap work on hold.
 
 ## CURRENT GOVERNANCE — 14 December 2026 — Dual-parity recovery (owner authorized)
 
 The [Praetorium Dual-Parity Implementation Standard](DUAL_PARITY_STANDARD.md) is binding for all approved UI assignments. R12 remains the exact approved visual/interaction target; preserve existing functionality independently. 100% of both applicable inventories must be verified, no unauthorized substitutions, no material unresolved deviations. Prior native R12 presentation at `7acc1b8bb0c6eb61736d51718ed369fdf63cd63e` (draft PR #69 checkpoint `938531d0a4a0082d4859c9f2f9c61627b27901b5`) is rejected for material visual/interaction nonconformance. Functional progress remains potentially reusable. Compilation, contained geometry and label-presence tests did not establish visual fidelity. No framework migration justified. Retain native Rust/egui.
 
 Stage 00 governance, then **Stage 01 only** (DASH-01 shell/sidebar/shared visual foundation) under a separate bounded execution prompt. Each subsequent stage requires independent review and explicit owner acceptance of the preceding stage. No automatic advance. Exact matched reference/native comparison and focused functional regression evidence are mandatory. The protected integrated alpha.16 and owner data remain unchanged; PR #69 stays draft/unmerged. No merge, release, version increment, provider/control expansion or production replacement authorized. Core/Objectives and P01–P12 remain held until integrated R12 acceptance. Preserve all 181 requirements, existing parity obligations, historic evidence and deferrals. This section supersedes older current-checkpoint, single-closure sequencing and conflicting visual dimensions below, not the original approved design or safety and functionality constraints.
+
+## Historical DASH-R12-NATIVE · draft review checkpoint · 14 December 2026
+
+The owner authorized this native Dashboard assignment on PR #69. [Inventory, map and validation](design/unified-command-workspace/dashboard-r12/NATIVE.md). This branch keeps alpha.16, the integrated playable installation, original roadmap and all acceptance gates. Independent oversight and owner gameplay review remain pending. Earlier holds below are historical for this assignment only.
+
 
 
 ## Dashboard R12 — approved design checkpoint (14 December 2026)

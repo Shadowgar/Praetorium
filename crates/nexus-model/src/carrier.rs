@@ -147,6 +147,11 @@ pub struct Carrier {
     /// Market orders the commander set, by commodity symbol (`steel`).
     pub trade_orders: BTreeMap<String, TradeOrder>,
     pub stats_updated: Timestamp,
+    pub fuel_updated: Timestamp,
+    pub balance_updated: Timestamp,
+    pub allocation_updated: Timestamp,
+    // Retain cancellations so delayed order messages cannot resurrect them.
+    order_updated: BTreeMap<String, Timestamp>,
 }
 
 impl Carrier {
@@ -171,7 +176,7 @@ impl Carrier {
 
     pub fn on_stats(&mut self, s: &ev::CarrierStats, ts: Timestamp) {
         if s.carrier_id == 0 || ts < self.stats_updated
-            || (!self.mine(s.carrier_id) && ts <= self.stats_updated.max(self.located).max(self.request_updated))
+            || (!self.mine(s.carrier_id) && ts <= self.stats_updated.max(self.located).max(self.request_updated).max(self.fuel_updated).max(self.balance_updated))
         {
             return;
         }
@@ -183,7 +188,10 @@ impl Carrier {
         self.carrier_type = s.carrier_type.clone();
         self.callsign = s.callsign.clone();
         self.name = s.name.clone();
-        self.fuel = s.fuel_level;
+        if ts>=self.fuel_updated {
+            self.fuel = s.fuel_level;
+            self.fuel_updated=ts;
+        }
         self.jump_range_curr = s.jump_range_curr;
         self.jump_range_max = s.jump_range_max;
         self.docking_access = s.docking_access.clone();
@@ -193,14 +201,20 @@ impl Carrier {
             self.decommission = None;
         }
         self.space = s.space_usage.clone();
-        self.finance = s.finance.clone();
+        let balance = self.finance.carrier_balance;
+        if ts >= self.allocation_updated {
+            self.finance = s.finance.clone();
+            self.allocation_updated = ts;
+        }
+        if ts<self.balance_updated {self.finance.carrier_balance=balance;}
+        else {self.balance_updated=ts;}
         self.crew = s.crew.clone();
         self.stats_updated = ts;
     }
 
     /// A new carrier: nothing of an earlier one carries over.
     pub fn on_buy(&mut self, b: &ev::CarrierBuy, ts: Timestamp) {
-        if b.carrier_id == 0 || ts <= self.stats_updated.max(self.located).max(self.request_updated) {
+        if b.carrier_id == 0 || ts <= self.stats_updated.max(self.located).max(self.request_updated).max(self.fuel_updated).max(self.balance_updated) {
             return;
         }
         *self = Carrier {
@@ -349,11 +363,15 @@ impl Carrier {
         }
     }
 
-    pub fn on_finance(&mut self, f: &ev::CarrierFinance) {
-        if !self.mine(f.carrier_id) {
+    pub fn on_finance(&mut self, f: &ev::CarrierFinance, ts: Timestamp) {
+        if self.id != Some(f.carrier_id) || ts < self.allocation_updated.max(self.stats_updated) {
             return;
         }
-        self.finance.carrier_balance = f.carrier_balance;
+        self.allocation_updated = ts;
+        if ts >= self.balance_updated {
+            self.finance.carrier_balance = f.carrier_balance;
+            self.balance_updated = ts;
+        }
         self.finance.reserve_balance = f.reserve_balance;
         self.finance.available_balance = f.available_balance;
         if f.reserve_percent.is_some() {
@@ -361,14 +379,16 @@ impl Carrier {
         }
     }
 
-    pub fn on_bank_transfer(&mut self, t: &ev::CarrierBankTransfer) {
-        if self.mine(t.carrier_id) {
+    pub fn on_bank_transfer(&mut self, t: &ev::CarrierBankTransfer, ts:Timestamp) {
+        if self.mine(t.carrier_id) && ts>=self.balance_updated.max(self.stats_updated) {
+            self.balance_updated=ts;
             self.finance.carrier_balance = t.carrier_balance;
         }
     }
 
-    pub fn on_deposit_fuel(&mut self, d: &ev::CarrierDepositFuel) {
-        if self.mine(d.carrier_id) {
+    pub fn on_deposit_fuel(&mut self, d: &ev::CarrierDepositFuel,ts:Timestamp) {
+        if self.mine(d.carrier_id) && d.total>=0 && ts>=self.fuel_updated.max(self.stats_updated) {
+            self.fuel_updated=ts;
             self.fuel = d.total;
         }
     }
@@ -380,6 +400,10 @@ impl Carrier {
             return;
         }
         let symbol = commodity_symbol(&o.commodity);
+        if symbol.is_empty() || self.order_updated.get(&symbol).is_some_and(|at| ts < *at) {
+            return;
+        }
+        self.order_updated.insert(symbol.clone(), ts);
         if o.cancel_trade.unwrap_or(false) {
             self.trade_orders.remove(&symbol);
             return;
@@ -469,6 +493,19 @@ mod tests {
             departure_time: Some(departs),
         };
         c.on_jump_request(&r, at(t));
+    }
+
+    #[test]
+    fn delayed_carrier_stats_do_not_rewind_deposits_or_bank_transfers(){
+        let mut c=own();
+        c.on_deposit_fuel(&ev::CarrierDepositFuel{carrier_id:ID,total:700,..Default::default()},at(5));
+        c.on_bank_transfer(&ev::CarrierBankTransfer{carrier_id:ID,carrier_balance:500,..Default::default()},at(7));
+        c.on_stats(&ev::CarrierStats{carrier_id:ID,fuel_level:200,..Default::default()},at(3));
+        assert_eq!((c.fuel,c.finance.carrier_balance),(700,500));
+        c.on_stats(&ev::CarrierStats{carrier_id:ID,fuel_level:800,..Default::default()},at(6));
+        assert_eq!((c.fuel,c.finance.carrier_balance),(800,500));
+        c.on_deposit_fuel(&ev::CarrierDepositFuel{carrier_id:ID,total:100,..Default::default()},at(4));
+        assert_eq!(c.fuel,800);
     }
 
     #[test]
@@ -625,6 +662,57 @@ mod tests {
 
     /// Orders go by the journal's symbol: a cancel without `Commodity_Localised`, or written after the game's
     /// language changed, still finds the order it cancels.
+    #[test]
+    fn late_orders_and_finance_cannot_rewind_newer_evidence() {
+        let mut c = own();
+        c.on_trade_order(&order("steel", None, None, true), at(8));
+        c.on_trade_order(&order("steel", None, Some(12), false), at(7));
+        assert!(c.trade_orders.is_empty());
+        c.on_finance(
+            &ev::CarrierFinance {
+                carrier_id: ID,
+                carrier_balance: 50,
+                available_balance: 40,
+                reserve_balance: 10,
+                ..Default::default()
+            },
+            at(8),
+        );
+        c.on_stats(
+            &ev::CarrierStats {
+                carrier_id: ID,
+                ..Default::default()
+            },
+            at(6),
+        );
+        assert_eq!(
+            (c.finance.available_balance, c.finance.carrier_balance),
+            (40, 50)
+        );
+        c.on_bank_transfer(
+            &ev::CarrierBankTransfer {
+                carrier_id: ID,
+                carrier_balance: 90,
+                ..Default::default()
+            },
+            at(10),
+        );
+        c.on_finance(
+            &ev::CarrierFinance {
+                carrier_id: ID,
+                carrier_balance: 60,
+                available_balance: 45,
+                ..Default::default()
+            },
+            at(9),
+        );
+        assert_eq!(
+            (c.finance.available_balance, c.finance.carrier_balance),
+            (45, 90)
+        );
+        assert!(c.balance_updated > c.allocation_updated);
+    }
+
     #[test]
     fn a_cancel_finds_its_order_in_any_language() {
         let mut c = own();

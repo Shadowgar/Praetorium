@@ -32,6 +32,7 @@ use std::collections::VecDeque;
 /// The moment the island is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Moment {
+    TargetScan,
     NextJump,
     Objective,
     Arrival,
@@ -50,6 +51,7 @@ impl Moment {
     /// The page a click on the (unlocked) island opens in the main window.
     pub fn page(self) -> Page {
         match self {
+            Moment::TargetScan => Page::Combat,
             Moment::NextJump => Page::Navigation,
             Moment::Objective => Page::Objectives,
             Moment::Arrival => Page::Exploration,
@@ -259,6 +261,8 @@ pub struct IslandView {
 /// What the island needs from the model: small, owned and comparable, so it's rebuilt only when it changes.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Inputs {
+    pub(crate) prospect: Option<(String, String, String)>,
+    pub(crate) target_scan: Option<crate::pages::combat::TargetScan>,
     pub objective: Option<(String, String)>,
     pub context: Context,
     /// Unix seconds, for countdowns.
@@ -340,6 +344,7 @@ pub struct Approach {
     pub bio_signals: u32,
     /// The genera found there (the surface scanner names them), and whether each is analysed.
     pub genera: Vec<Chip>,
+    pub biology: Option<String>,
     /// Estimated base value and whether journal observations indicate a possible first-logged bonus.
     pub value: i64,
     pub bonus: bool,
@@ -430,6 +435,7 @@ pub struct CarrierJump {
 
 /// What [`Inputs::read`] needs besides the model.
 pub struct Sources<'a> {
+    pub fuel_percent: Option<u8>,
     pub objective: Option<&'a (String, String)>,
     pub route: Option<&'a PlannedRoute>,
     pub pins: &'a [Pin],
@@ -447,6 +453,13 @@ impl Inputs {
         let context = Context::of(gs);
         let here = position(gs);
         Inputs {
+            prospect: crate::pages::mining::prospect_advice(gs, src.mining, Timestamp(src.now)).or_else(|| {
+                let target = src.mining.prospect_target.trim();
+                let session = crate::pages::mining::current_ring(gs)?;
+                if target.is_empty() || !(0..=180).contains(&Timestamp(src.now).secs_since(session.last_activity)) {return None;}
+                Some((target.into(),"Await prospect".into(),"Fire a prospector for a fresh reading".into()))
+            }),
+            target_scan: crate::pages::combat::target_scan(gs, Timestamp(src.now)),
             objective: src.objective.cloned(),
             jump: read_jump(gs, src),
             arrival: read_arrival(gs, src.high_value),
@@ -488,7 +501,7 @@ fn target(label: String, dist_m: f64, bearing: f64, heading: f64) -> Target {
 fn read_jump(gs: &GameState, src: &Sources<'_>) -> Option<Jump> {
     let loc = &gs.location;
     let (next, jumps, neutron_in) = match src.route {
-        Some(p) => summarise(p.remaining().iter().map(|w| (w.system.as_str(), w.star_class.as_deref().unwrap_or_default(), w.jumps.max(1), w.neutron))),
+        Some(p) => summarise(p.remaining().iter().map(|w| (w.system.as_str(), w.star_class.as_deref().unwrap_or_default(), w.jumps, w.neutron))),
         None => summarise(gs.route_remaining().iter().map(|h| (h.star_system.as_str(), h.star_class.as_str(), 1, h.star_class == "N"))),
     };
     let fsd = loc.fsd_target.as_ref().filter(|t| !t.name.is_empty() && t.system_address != loc.system_address);
@@ -501,20 +514,24 @@ fn read_jump(gs: &GameState, src: &Sources<'_>) -> Option<Jump> {
     if system.is_empty() && arriving.is_none() {
         return None;
     }
-    let fuel = gs.fleet.current().filter(|s| s.fuel_main_capacity > 0.0).map(|s| (gs.fleet.fuel_main / s.fuel_main_capacity * 100.0).round().clamp(0.0, 100.0) as u8);
-    // Where the route ends: every stop of the game's route has its position, a planned one's usually does.
+    let fuel = src.fuel_percent;
+    let aligned = fsd.is_none_or(|t| next.is_none_or(|(name, _)| name.eq_ignore_ascii_case(&t.name)));
+    let plotted_len = gs.route_record.as_ref().map_or(gs.nav_route.len(), |r| r.route.len());
     let last = match src.route {
         Some(p) => p.remaining().last().map(|w| (w.system.as_str(), w.pos)),
-        None => gs.route_remaining().last().map(|h| (h.star_system.as_str(), Some(h.star_pos))),
+        None => gs.route_remaining().last().map(|h| {
+            let known = plotted_len.checked_sub(1).is_some_and(|i| !gs.route_missing_positions.contains(&i));
+            (h.star_system.as_str(), known.then_some(h.star_pos))
+        }),
     };
-    let destination = last.filter(|(s, _)| !s.is_empty()).map(|(s, pos)| Destination {
+    let destination = last.filter(|(s, _)| aligned && !s.is_empty()).map(|(s, pos)| Destination {
         system: s.to_string(),
-        tenths_ly: pos.zip(loc.star_pos).map(|(a, b)| (nexus_model::location::distance(a, b) * 10.0).round().clamp(0.0, f64::from(u32::MAX)) as u32),
+        tenths_ly: pos.filter(|p| p.iter().all(|v| v.is_finite())).zip(crate::station::departure_pos(gs)).map(|(a, b)| (nexus_model::location::distance(a, b) * 10.0).round().clamp(0.0, f64::from(u32::MAX)) as u32),
     });
     Some(Jump {
         on_clipboard: src.auto_copy && next.is_some_and(|(s, _)| s.eq_ignore_ascii_case(&system)),
-        jumps_left: (jumps > 0).then_some(jumps).or_else(|| fsd.and_then(|t| t.remaining_jumps)),
-        neutron_in,
+        jumps_left: if aligned && next.is_some() { (jumps > 0).then_some(jumps) } else { fsd.and_then(|t| t.remaining_jumps) },
+        neutron_in: neutron_in.filter(|_| aligned),
         system,
         star_class,
         fuel,
@@ -531,12 +548,13 @@ fn ly_words(ly: f64) -> String {
 /// The route ahead from its stops (system, star class, jumps to it, neutron): the next stop, the jumps left, and the
 /// jumps to the first neutron star.
 fn summarise<'a>(stops: impl Iterator<Item = (&'a str, &'a str, u32, bool)>) -> (Option<(&'a str, &'a str)>, u32, Option<u32>) {
-    let (mut next, mut jumps, mut neutron) = (None, 0, None);
+    let (mut next, mut jumps, mut neutron) = (None, 0u32, None);
     for (system, class, n, is_neutron) in stops {
         if next.is_none() {
             next = Some((system, class));
         }
-        jumps += n;
+        let Some(total) = jumps.checked_add(n).filter(|_| n > 0) else { return (next, 0, neutron) };
+        jumps = total;
         if is_neutron && neutron.is_none() {
             neutron = Some(jumps);
         }
@@ -545,7 +563,9 @@ fn summarise<'a>(stops: impl Iterator<Item = (&'a str, &'a str, u32, bool)>) -> 
 }
 
 fn read_arrival(gs: &GameState, high_value: i64) -> Option<Arrival> {
-    let sys = gs.exploration.current_system().filter(|s| s.address == gs.location.system_address)?;
+    let origin = crate::station::departure(gs)?;
+    let sys = gs.exploration.current_system().filter(|s| s.address != 0 && s.address == gs.location.system_address
+        && s.name.eq_ignore_ascii_case(origin))?;
     let (mut valuable, mut first, mut bio_bodies) = (false, false, 0);
     let mut highlights: Vec<String> = Vec::new();
     for b in sys.bodies.values() {
@@ -583,11 +603,26 @@ fn read_arrival(gs: &GameState, high_value: i64) -> Option<Arrival> {
 fn read_approach(gs: &GameState, c: &Context, prefs: &MiningPrefs, here: Option<Here>) -> Option<Approach> {
     let body_ref = c.body.as_ref()?;
     let loc = &gs.location;
-    let sys = gs.exploration.systems.get(&loc.system_address);
-    let body = sys.and_then(|s| body_ref.id.and_then(|id| s.bodies.get(&id)).or_else(|| s.bodies.values().find(|b| b.name == body_ref.name)));
+    let origin = crate::station::departure(gs)?;
+    if body_ref.system_address == 0 || body_ref.system_address != loc.system_address || body_ref.name.is_empty() { return None; }
+    let sys = gs.exploration.systems.get(&loc.system_address)
+        .filter(|s| s.address == loc.system_address && s.name.eq_ignore_ascii_case(origin));
+    let body = sys.and_then(|s| match body_ref.id {
+        Some(id) => s.bodies.get(&id).filter(|b| b.name.eq_ignore_ascii_case(&body_ref.name)),
+        None => {
+            let mut rows = s.bodies.values().filter(|b| b.name.eq_ignore_ascii_case(&body_ref.name));
+            let b = rows.next()?;
+            rows.next().is_none().then_some(b)
+        }
+    });
+    let status = gs.status.as_ref().filter(|st| !st.timestamp.is_zero() && st.timestamp >= loc.last_arrival
+        && st.body_name.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(&body_ref.name)));
+    let here = here.filter(|h| status.and_then(|s| s.heading).is_some_and(f64::is_finite)
+        && h.pos.0.abs() <= 90.0 && h.pos.1.abs() <= 180.0 && h.radius_m.is_finite()
+        && body_ref.id.is_some() && body_ref.id == loc.body_id);
     let short = body_ref.name.strip_prefix(loc.system.as_str()).map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&body_ref.name).to_string();
     let mut conditions = Vec::new();
-    let gravity = body.and_then(|b| b.gravity_g()).or_else(|| gs.status.as_ref().and_then(|s| s.gravity));
+    let gravity = body.and_then(|b| b.gravity_g()).or_else(|| status.and_then(|s| s.gravity));
     if let Some(g) = gravity {
         conditions.push(format!("{g:.2} g"));
     }
@@ -603,6 +638,19 @@ fn read_approach(gs: &GameState, c: &Context, prefs: &MiningPrefs, here: Option<
         .unwrap_or_default();
     Some(Approach {
         body: short,
+        biology: body.filter(|b| b.bio_signals > 0).map(|b| {
+            let footfall = if b.footfall { "Footfall recorded" } else {
+                match b.was_footfalled {
+                    Some(true) => "Prior footfall",
+                    Some(false) => "No prior footfall at scan",
+                    None => "Footfall unknown",
+                }
+            };
+            let next = b.likely_species().into_iter()
+                .filter(|p| p.likelihood > 0.0 && !b.organics.iter().any(|o| o.analysed && o.genus.eq_ignore_ascii_case(&p.genus)))
+                .max_by_key(|p| nexus_data::bio_predict::expected_value(p, false));
+            next.map_or_else(|| footfall.into(), |p| format!("{footfall} · Predicted {}", p.species))
+        }),
         conditions,
         bio_signals: body.map_or(0, |b| b.bio_signals),
         genera,
@@ -643,15 +691,24 @@ fn landing_target(gs: &GameState, prefs: &MiningPrefs, body_id: Option<u32>, h: 
 
 fn read_sampling(gs: &GameState, here: Option<Here>) -> Option<Sampling> {
     let cur = gs.exobio.current.as_ref()?;
-    let range = cur.colony_range_m;
-    let near = here.filter(|_| !cur.points.is_empty()).and_then(|h| cur.nearest_sample_m(h.pos, h.radius_m).map(|d| (h, d)));
-    let dial = near.map(|(h, _)| {
-        let r = f64::from(range.unwrap_or(100));
+    if gs.location.hyperspace || !gs.journal_arrival_in_session || gs.location.last_arrival < gs.session.start
+        || gs.location.system_address != cur.system_address || cur.system_address == 0
+        || gs.location.body_id != Some(cur.body_id)
+        || gs.status.as_ref().and_then(|s| s.body_name.as_deref()).is_some_and(|name|
+            !cur.body_name.is_empty() && !name.eq_ignore_ascii_case(&cur.body_name))
+    { return None; }
+    let range = cur.colony_range_m.filter(|r| *r > 0);
+    let fix = cur.status(gs);
+    let near = here.filter(|_| fix.is_some()).and_then(|h| {
+        Some((h, cur.nearest_sample_m(h.pos, h.radius_m)?, cur.far_enough(h.pos, h.radius_m)?))
+    });
+    let dial = near.zip(range).filter(|_| fix.and_then(|s| s.heading).is_some_and(f64::is_finite)).map(|((h, _, _), range)| {
+        let r = f64::from(range);
         // Earlier samples in metres on the local tangent plane (x east, y north).
         let pts: Vec<(f64, f64)> = cur
             .points
             .iter()
-            .map(|p| ((p.lon - h.pos.1).to_radians() * h.radius_m * h.pos.0.to_radians().cos(), (p.lat - h.pos.0).to_radians() * h.radius_m))
+            .map(|p| (((p.lon - h.pos.1 + 180.0).rem_euclid(360.0) - 180.0).to_radians() * h.radius_m * h.pos.0.to_radians().cos(), (p.lat - h.pos.0).to_radians() * h.radius_m))
             .collect();
         let max_d = pts.iter().map(|(x, y)| x.hypot(*y) + r).fold(r * 1.5, f64::max);
         let (sin, cos) = h.heading.to_radians().sin_cos();
@@ -670,8 +727,8 @@ fn read_sampling(gs: &GameState, here: Option<Here>) -> Option<Sampling> {
         value: cur.value,
         stage: cur.stage,
         range_m: range,
-        nearest_m: near.map(|(_, d)| d.round() as u32),
-        far_enough: near.and_then(|(_, d)| range.map(|r| d >= f64::from(r))),
+        nearest_m: near.map(|(_, d, _)| d.floor() as u32),
+        far_enough: near.map(|(_, _, ok)| ok),
         dial,
     })
 }
@@ -716,12 +773,14 @@ fn read_mining(gs: &GameState, prefs: &MiningPrefs) -> Option<Mining> {
 }
 
 fn read_trade(gs: &GameState, src: &Sources<'_>) -> Option<Trade> {
+    if gs.inventory.cargo.transfer_pending() { return None; }
     if src.pins.is_empty() {
         return None;
     }
     let loc = &gs.location;
+    let origin = crate::station::departure(gs)?;
     let listed = carriers_here(gs);
-    let pin = src.pins.iter().find(|p| p.system.eq_ignore_ascii_case(&loc.system) || (p.carrier && presence(&listed, &p.station) == Presence::Here))?;
+    let pin = src.pins.iter().find(|p| p.system.eq_ignore_ascii_case(origin) || (p.carrier && presence(&listed, &p.station) == Presence::Here))?;
     let (name, callsign, presence) = if pin.carrier {
         let cs = pin.station.trim().to_ascii_uppercase();
         let signal = listed.iter().find(|(_, c)| *c == cs).and_then(|(s, _)| s.trim().rsplit_once(char::is_whitespace)).map(|(name, _)| name.trim().to_string()).filter(|s| !s.is_empty());
@@ -735,7 +794,7 @@ fn read_trade(gs: &GameState, src: &Sources<'_>) -> Option<Trade> {
         let free = gs.fleet.current().map(|s| i64::from(s.cargo_capacity) - gs.inventory.cargo.total()).filter(|f| *f > 0);
         Some(free.map_or(pin.qty, |f| f.min(pin.qty))).filter(|n| *n > 0)
     };
-    let then = src.route.and_then(|r| r.remaining().iter().find(|w| !w.system.eq_ignore_ascii_case(&loc.system)).map(|w| (w.system.clone(), w.jumps.max(1))));
+    let then = src.route.and_then(|r| r.remaining().iter().find(|w| !w.system.eq_ignore_ascii_case(&loc.system)).map(|w| (w.system.clone(), w.jumps)));
     Some(Trade {
         name,
         callsign,
@@ -751,18 +810,19 @@ fn read_trade(gs: &GameState, src: &Sources<'_>) -> Option<Trade> {
 
 fn read_docked(gs: &GameState, pins: &[Pin]) -> Option<Docked> {
     let loc = &gs.location;
-    let st = loc.station.as_ref().filter(|_| loc.docked)?;
+    let st = loc.station.as_ref()?;
+    crate::station::station_time(gs, st).filter(|at| *at >= gs.session.start)?;
     Some(Docked {
         station: st.display_name().to_owned(),
         system: loc.system.clone(),
         market_id: st.market_id,
         exobio: if st.has_service("vistagenomics") {
-            crate::objectives::opportunities::biological_value(crate::objectives::opportunities::biological_records(gs)).map(|(_, conditional)| conditional)
+            crate::objectives::opportunities::biological_value(crate::objectives::opportunities::biological_records(gs)).map(|(base, _)| base)
         } else { Some(0) },
         carto: if st.has_service("exploration") {
             crate::objectives::opportunities::cartographic_value(gs).map(|v| crate::objectives::opportunities::station_carto(v, st.is_fleet_carrier()))
         } else { Some(0) },
-        orders: pins.iter().filter(|p| p.market_id == st.market_id).map(|p| (!p.sell_here, p.name.clone(), p.price)).take(2).collect(),
+        orders: pins.iter().filter(|p| st.market_id != 0 && p.market_id == st.market_id).map(|p| (!p.sell_here, p.name.clone(), p.price)).take(2).collect(),
     })
 }
 
@@ -793,6 +853,7 @@ const AT_DEPOSIT_M: u32 = 150;
 /// and settles back after a few seconds, except for moments that last (the galaxy map, the FSS, an approach).
 #[derive(Debug, Default)]
 pub struct Rhythm {
+    keep_biology_open: bool,
     seen: Seen,
     /// The island opens for this moment from the first time to the second.
     open: Option<(Moment, f64, f64)>,
@@ -879,7 +940,7 @@ impl Rhythm {
         }
         let card = main_card(i);
         if c.in_panel() {
-            let size = if card.is_some() || keep_minimal { Size::Minimal } else { Size::Gone };
+            let size = if (card.is_some() && i.prospect.is_none()) || keep_minimal { Size::Minimal } else { Size::Gone };
             return IslandView { size, next_change: next, ..IslandView::default() };
         }
         if let Some((a, _)) = &self.showing {
@@ -893,7 +954,9 @@ impl Rhythm {
             label: "Carrier".into(),
             value: countdown(cj.departs - i.now),
         });
-        if card.expanded.is_some() && (lasting(c, card.moment) || opened) {
+        let biology = self.keep_biology_open && c.on_surface() && (card.moment == Moment::Sampling
+            || (card.moment == Moment::Approach && i.approach.as_ref().is_some_and(|a| a.bio_signals > 0)));
+        if card.expanded.is_some() && (lasting(c, card.moment) || opened || biology) {
             return expanded(card, next);
         }
         IslandView { moment: Some(card.moment), size: Size::Compact, compact: Some(card.compact), expanded: None, side, next_change: next }
@@ -961,6 +1024,7 @@ impl Rhythm {
 /// Moments that stay open while they last.
 fn lasting(c: &Context, moment: Moment) -> bool {
     match moment {
+        Moment::TargetScan => c.focus == GuiFocus::None,
         Moment::NextJump => matches!(c.activity, Activity::ChargingJump | Activity::Hyperspace) || c.focus == GuiFocus::GalaxyMap,
         Moment::Arrival => matches!(c.focus, GuiFocus::Fss | GuiFocus::SystemMap | GuiFocus::Orrery),
         Moment::Approach => matches!(c.activity, Activity::NearBody | Activity::Glide) && c.focus != GuiFocus::Saa,
@@ -1006,9 +1070,13 @@ fn main_card(i: &Inputs) -> Option<Card> {
         (_, GuiFocus::Fss | GuiFocus::SystemMap | GuiFocus::Orrery) => arrival(),
         (Activity::Docked, _) => i.docked.as_ref().filter(|d| d.has_news()).map(docked_card),
         // A pad to find comes first; a surface port is approached near its body.
+        (Activity::NearBody, GuiFocus::None) if i.prospect.is_some() => docking().or_else(|| i.prospect.as_ref().map(prospect_card)),
         (Activity::NearBody | Activity::Glide, _) => docking().or_else(approach),
         (Activity::Landed | Activity::Srv(_) | Activity::OnFootPlanet, _) => surface(),
         (Activity::Supercruise, _) => trade().or_else(worth).or_else(jump),
+        (Activity::Space, GuiFocus::None) => docking().or_else(|| i.target_scan.as_ref().map(target_card))
+            .or_else(|| i.prospect.as_ref().map(prospect_card)).or_else(trade).or_else(worth),
+        (Activity::Space, _) if i.prospect.is_some() => docking(),
         (Activity::Space, _) => docking().or_else(trade).or_else(worth),
         (Activity::NotInGame, _) => None,
     };
@@ -1068,6 +1136,39 @@ fn star_word(class: &str) -> (&'static str, Tint) {
     } else {
         ("Not scoopable", Tint::Yellow)
     }
+}
+
+fn prospect_card((name, advice, scope): &(String, String, String)) -> Card {
+    let compact = Compact {
+        lead: vec![text(name.clone(), Style::Label, Tint::White)],
+        trail: vec![text(advice.clone(), Style::Caption, Tint::White)],
+    };
+    let rows = [name, advice, scope].into_iter().map(|line| {
+        Row::Spread(vec![vec![text(line.clone(), Style::Label, Tint::White)]])
+    }).collect();
+    Card { moment: Moment::Mining, compact, expanded: Some(Expanded { rows }) }
+}
+
+fn target_card(target: &crate::pages::combat::TargetScan) -> Card {
+    let own = match target.shields { Some(true) => "Own shields up", Some(false) => "Own shields down", None => "Own shields unknown" };
+    let compact = Compact {
+        lead: vec![Piece::Glyph(icon(glyph::TARGET, Tint::White, 20)), text(target.title.clone(), Style::Label, Tint::White)],
+        trail: vec![text(target.legal.clone(), Style::Caption, Tint::Dim)],
+    };
+    let mut rows = vec![Row::Header {
+        lead: Some(icon(glyph::TARGET, Tint::White, 30)),
+        top: span(format!("{} · {}", target.stage, target.at.to_local_string("%H:%M:%S")), Style::Caption, Tint::Dim),
+        bottom: span(target.title.clone(), Style::Title, Tint::White),
+        right: vec![vec![text(target.legal.clone(), Style::Label, Tint::White)]],
+    }];
+    rows.push(Row::Spread(vec![
+        vec![text(target.faction.clone().unwrap_or_else(|| "Faction unknown".into()), Style::Caption, Tint::Dim)],
+        vec![text(own, Style::Caption, Tint::White)],
+    ]));
+    if let Some(goal) = &target.mission {
+        rows.push(Row::Spread(vec![vec![text(goal.clone(), Style::Caption, Tint::Dim)]]));
+    }
+    Card { moment: Moment::TargetScan, compact, expanded: Some(Expanded { rows }) }
 }
 
 fn jump_card(j: &Jump, c: &Context) -> Card {
@@ -1213,6 +1314,9 @@ fn approach_card(a: &Approach) -> Card {
         Vec::new()
     };
     let mut rows = vec![Row::Header { lead: Some(icon(glyph::PLANET, tint, 30)), top: span(a.body.clone(), Style::Title, Tint::White), bottom: span(bottom, Style::Caption, Tint::Dim), right }];
+    if let Some(evidence) = &a.biology {
+        rows.push(Row::Spread(vec![vec![text(evidence.clone(), Style::Caption, Tint::Dim)]]));
+    }
     if !a.genera.is_empty() {
         rows.push(Row::Chips(a.genera.clone()));
     }
@@ -1241,7 +1345,7 @@ fn sampling_card(s: &Sampling) -> Card {
     let compact = Compact { lead: vec![Piece::Glyph(icon(glyph::LEAF, Tint::Mint, 20)), text(count.clone(), Style::Label, Tint::Dim)], trail };
     let mut top = vec![vec![Piece::Glyph(icon(glyph::LEAF, Tint::Mint, 16)), text(s.species.clone(), Style::Value, Tint::White)]];
     if let Some(v) = s.value {
-        top.push(vec![text(compact_credits(v), Style::Value, Tint::Gold)]);
+        top.push(vec![text(format!("{} base", compact_credits(v)), Style::Value, Tint::Gold)]);
     }
     let mut rows = vec![Row::Spread(top)];
     match (&s.dial, s.nearest_m) {
@@ -1251,9 +1355,9 @@ fn sampling_card(s: &Sampling) -> Card {
             ring: Some((s.stage.min(3), 3)),
         }),
         _ => {
-            let range = s.range_m.map(|r| format!("Colony range {r} m")).unwrap_or_default();
+            let range = s.range_m.map_or_else(|| "Colony range unknown".into(), |r| format!("Colony range {r} m"));
             rows.push(Row::Header { lead: None, top: span(range, Style::Caption, Tint::Dim), bottom: span(count, Style::Title, Tint::White), right: Vec::new() });
-            rows.push(Row::Spread(vec![vec![text("Positions are recorded while Praetorium runs", Style::Caption, Tint::Dim)]]));
+            rows.push(Row::Spread(vec![vec![text(if status.is_empty() { "Spacing unconfirmed".into() } else { status }, Style::Caption, tint)]]));
         }
     }
     Card { moment: Moment::Sampling, compact, expanded: Some(Expanded { rows }) }
@@ -1329,7 +1433,7 @@ fn trade_card(t: &Trade) -> Card {
     };
     let mut spread = vec![vec![text(format!("{} Cr/t", group_digits(t.price)), Style::Label, Tint::White), text(format!("· {}", ago(t.age_secs)), Style::Caption, Tint::Dim)]];
     if let Some((system, jumps)) = &t.then {
-        spread.push(vec![text(format!("Then {system}, {}", plural(*jumps, "jump", "jumps")), Style::Caption, Tint::Dim)]);
+        spread.push(vec![text(if *jumps == 0 { format!("Then {system} · jumps unknown") } else { format!("Then {system}, {}", plural(*jumps, "jump", "jumps")) }, Style::Caption, Tint::Dim)]);
     }
     let rows = vec![Row::Header { lead: Some(icon(glyph::PACKAGE, Tint::Blue, 30)), top: span(top, Style::Caption, Tint::Dim), bottom: span(what, Style::Title, Tint::White), right }, Row::Spread(spread)];
     Card { moment: Moment::Trade, compact, expanded: Some(Expanded { rows }) }
@@ -1343,7 +1447,7 @@ fn docked_card(d: &Docked) -> Card {
             lead: vec![Piece::Glyph(icon(glyph::BUILDINGS, Tint::White, 20)), text("Pinned here", Style::Label, Tint::Dim)],
             trail: vec![text(format!("{} {name}", if *buy { "Buy" } else { "Sell" }), Style::Value, Tint::Blue)],
         },
-        _ => Compact { lead: vec![Piece::Glyph(icon(glyph::BUILDINGS, Tint::White, 20)), text("Sell here", Style::Label, Tint::Dim)], trail: vec![text(quote(total), Style::Value, Tint::Gold)] },
+        _ => Compact { lead: vec![Piece::Glyph(icon(glyph::BUILDINGS, Tint::White, 20)), text("Est. base", Style::Label, Tint::Dim)], trail: vec![text(quote(total), Style::Value, Tint::Gold)] },
     };
     let mut rows = vec![Row::Header {
         lead: Some(icon(glyph::BUILDINGS, Tint::White, 30)),
@@ -1482,6 +1586,7 @@ pub fn demo(name: &str) -> Option<(IslandView, IslandView)> {
         }),
         "approach" => approach_card(&Approach {
             body: "2 a".into(),
+            biology: None,
             conditions: vec!["0.31 g".into(), "thin ammonia".into(), "162 K".into()],
             bio_signals: 4,
             genera: ["Bacterium", "Stratum", "Osseus", "Fonticulua"].iter().enumerate().map(|(i, g)| Chip { text: (*g).into(), done: i == 0 }).collect(),
@@ -1653,6 +1758,7 @@ mod tests {
         let mut r = Rhythm::default();
         let approach = Approach {
             body: "2 a".into(),
+            biology: None,
             conditions: vec!["0.31 g".into(), "thin ammonia".into()],
             bio_signals: 4,
             genera: vec![Chip { text: "Bacterium".into(), done: true }],
@@ -1677,6 +1783,80 @@ mod tests {
         }
         let v = r.view(&i, false, 3.0);
         assert_eq!((v.size, compact_words(&v)), (Size::Compact, ("Mapping".into(), "1 genus".into())), "mapping the body: compact, its genera");
+    }
+
+    #[test]
+    fn target_card_expires_and_respects_mission_and_danger_boundaries() {
+        let mut gs = GameState::default();
+        gs.journal_arrival_in_session = true;
+        gs.location.system = "Alpha".into();
+        gs.fleet.current_ship_id = Some(1);
+        gs.ship_target = Some((Timestamp(40), Box::new(nexus_journal::events::ShipTargeted {
+            target_locked: true, faction: Some("Blue".into()), ship: Some("Test".into()), ..Default::default()
+        })));
+        gs.missions.active.insert(7, nexus_model::missions::Mission { id: 7, name: "Massacre".into(), faction: "Red".into(),
+            target_faction: Some("Blue".into()), destination_system: Some("Alpha".into()), kill_count: Some(4), kills: 2,
+            expiry: Some(Timestamp(50)), ..Default::default() });
+        let read = |gs: &GameState, t| crate::pages::combat::target_scan(gs, Timestamp(t));
+        assert!(read(&gs, 39).is_none() && read(&gs, 71).is_none());
+        assert!(read(&gs, 50).unwrap().mission.is_none());
+        let sample = read(&gs, 45).unwrap();
+        assert!(sample.mission.as_ref().unwrap().contains("2 kills"));
+        assert_eq!(sample.shields, None);
+        let mut inputs = Inputs { context: ctx(Activity::Space), target_scan: Some(sample), ..Default::default() };
+        let mut r = Rhythm::default();
+        assert_eq!(r.view(&inputs, false, 1.0).moment, Some(Moment::TargetScan));
+        inputs.context.danger = true;
+        assert_eq!(r.view(&inputs, false, 2.0).size, Size::Gone);
+    }
+
+    #[test]
+    fn biology_persistence_respects_danger_and_matching_scans() {
+        use nexus_model::context::BodyRef;
+        let mut gs = GameState::default();
+        gs.journal_arrival_in_session = true;
+        gs.location.system = "Alpha".into();
+        gs.location.system_address = 1;
+        let body = gs.exploration.system_mut(1, "Alpha", Timestamp(1)).body_mut(7, "Alpha 7");
+        body.bio_signals = 2;
+        body.footfall = true;
+        let mut c = ctx(Activity::Landed);
+        c.body = Some(BodyRef { system_address: 1, id: Some(7), name: "Alpha 7".into() });
+        let a = read_approach(&gs, &c, &MiningPrefs::default(), None).unwrap();
+        assert_eq!(a.biology.as_deref(), Some("Footfall recorded"));
+        c.body.as_mut().unwrap().name = "Alpha 8".into();
+        assert!(read_approach(&gs, &c, &MiningPrefs::default(), None).unwrap().biology.is_none());
+        let mut inputs = Inputs { context: ctx(Activity::Landed), approach: Some(a), ..Inputs::default() };
+        let mut r = Rhythm::default();
+        r.keep_biology_open = true;
+        assert_eq!(r.view(&inputs, false, 60.0).size, Size::Expanded);
+        inputs.context.danger = true;
+        assert_eq!(r.view(&inputs, false, 61.0).size, Size::Gone);
+    }
+
+    #[test]
+    fn live_sampler_withholds_unconfirmed_spacing_and_direction() {
+        let mut gs = GameState::default();
+        let event = nexus_journal::events::ScanOrganic { system_address: 42, body: 7, species: "Test".into(), scan_type: "Log".into(), ..Default::default() };
+        gs.exobio.on_scan_organic(&event, Timestamp(10), Some((0.0, 179.99)), "A", "A 7", false);
+        gs.journal_arrival_in_session = true;
+        gs.location.system_address = 42;
+        gs.location.body_id = Some(7);
+        gs.location.body = Some("A 7".into());
+        let mut st = nexus_journal::companion::Status { timestamp: Timestamp(13), body_name: gs.location.body.clone(),
+            latitude: Some(0.0), longitude: Some(-179.99), planet_radius: Some(100000.0), ..Default::default() };
+        gs.status = Some(st.clone().into());
+        let read = |gs: &GameState| read_sampling(gs, position(gs)).unwrap();
+        assert_eq!(read(&gs).far_enough, None);
+        gs.exobio.current.as_mut().unwrap().colony_range_m = Some(100);
+        let s = read(&gs);
+        assert!(s.dial.is_none() && s.far_enough == Some(false));
+        st.heading = Some(0.0);
+        gs.status = Some(st.into());
+        let s = read(&gs);
+        assert!(s.dial.unwrap().marks[0].x < 0);
+        gs.location.body_id = Some(8);
+        assert!(read_sampling(&gs, position(&gs)).is_none());
     }
 
     #[test]
@@ -1730,7 +1910,7 @@ mod tests {
         let i = Inputs { context: ctx(Activity::Docked), docked: Some(docked), ..Inputs::default() };
         assert_eq!(r.view(&i, false, 0.0).size, Size::Expanded);
         let v = r.view(&i, false, 6.0);
-        assert_eq!((v.size, compact_words(&v)), (Size::Compact, ("Sell here".into(), "101.8 M".into())));
+        assert_eq!((v.size, compact_words(&v)), (Size::Compact, ("Est. base".into(), "101.8 M".into())));
     }
 
     #[test]
@@ -1754,6 +1934,16 @@ mod tests {
         i.context.activity = Activity::Space;
         assert_eq!(r.view(&i, false, 10.0).size, Size::Expanded, "dropped out near it");
         assert_eq!(r.view(&i, false, 15.0).size, Size::Compact);
+    }
+
+    #[test]
+    fn ring_prospect_replaces_arrival_and_hides_empty_panel() {
+        let mut r = Rhythm::default();
+        let mut i = Inputs { context: ctx(Activity::Space), prospect:Some(("Tritium".into(),"Await prospect".into(),"Check".into())), ..Default::default() };
+        assert_eq!(r.view(&i,false,0.).moment,Some(Moment::Mining));
+        i.context.focus = GuiFocus::InternalPanel;
+        assert_eq!(r.view(&i,false,1.).size,Size::Gone);
+        assert_eq!(r.view(&i,true,2.).size,Size::Minimal);
     }
 
     #[test]
@@ -1836,6 +2026,10 @@ mod tests {
 
     #[test]
     fn reads_the_route_ahead() {
+        for n in [0, u32::MAX] {
+            let (_, jumps, neutron) = summarise([("A", "K", n, false), ("B", "N", 1, true)].into_iter());
+            assert_eq!((jumps, neutron), (0, None));
+        }
         let stops = [("A", "K", 1, false), ("B", "N", 1, true), ("C", "M", 2, false)];
         let (next, jumps, neutron) = summarise(stops.iter().copied());
         assert_eq!((next, jumps, neutron), (Some(("A", "K")), 4, Some(2)));
@@ -1890,11 +2084,21 @@ mod tests {
         gs.location.system = "Leesti".into();
         gs.location.system_address = 1;
         gs.location.star_pos = Some([0.0, 0.0, 0.0]);
+        gs.journal_arrival_in_session = true;
         gs.nav_route = vec![hop("Leesti", 1, 0.0), hop("Uszaa", 2, 14.2), hop("Orrere", 3, 23.44)];
         let mining = MiningPrefs::default();
-        let src = Sources { objective: None, route: None, pins: &[], mining: &mining, auto_copy: true, high_value: 1_000_000, now: 0 };
+        let mut src = Sources { fuel_percent: None, objective: None, route: None, pins: &[], mining: &mining, auto_copy: true, high_value: 1_000_000, now: 0 };
+        gs.location.hyperspace = true;
+        assert!(read_jump(&gs, &src).unwrap().destination.unwrap().tenths_ly.is_none());
+        gs.location.hyperspace = false;
+        gs.route_missing_positions.push(2);
+        assert!(read_jump(&gs, &src).unwrap().destination.unwrap().tenths_ly.is_none());
+        gs.route_missing_positions.clear();
         let j = read_jump(&gs, &src).expect("a route");
         assert_eq!((j.system.as_str(), j.jumps_left), ("Uszaa", Some(2)));
+        assert_eq!(j.fuel, None);
+        src.fuel_percent = Some(0);
+        assert_eq!(read_jump(&gs, &src).unwrap().fuel, Some(0));
         assert_eq!(j.destination, Some(Destination { system: "Orrere".into(), tenths_ly: Some(234) }), "straight-line distance from here");
         let mut r = Rhythm::default();
         let mut i = Inputs { context: ctx(Activity::Supercruise), jump: Some(j.clone()), ..Inputs::default() };

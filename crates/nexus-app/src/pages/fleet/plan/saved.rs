@@ -92,6 +92,8 @@ impl SavedBuild {
 pub struct Builds {
     /// The file, once it has been read (or found not to exist yet); None: not read, and nothing is written.
     path: Option<PathBuf>,
+    baseline: Option<Vec<u8>>,
+    protected_copy: Option<PathBuf>,
     pub list: Vec<SavedBuild>,
     /// Entries this version can't read (a hand edit, a later version's), written back as they are.
     kept: Vec<Value>,
@@ -126,36 +128,48 @@ impl Builds {
         }
     }
 
+    pub(super) fn reload(&mut self) {
+        let path = self.path.clone().unwrap_or_else(|| crate::settings::data_dir().join("builds.json"));
+        self.load(path);
+    }
+
     fn load(&mut self, path: PathBuf) {
-        self.notice = None;
+        *self = Self::default();
         match std::fs::read(&path) {
-            Ok(bytes) => match parse(&bytes) {
-                Ok((list, kept)) => {
-                    self.problem = None;
-                    self.notice = (!kept.is_empty()).then(|| format!("{} entries in the saved builds file can't be read here; they're kept in it as they are.", kept.len()));
-                    (self.list, self.kept) = (list, kept);
-                }
-                Err(e) => {
-                    // Not a list at all: kept aside under a name of its own (once: the same file isn't copied again),
-                    // before saving starts a new one.
-                    tracing::warn!("builds.json not read: {e}");
-                    let name = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    let same = std::fs::read_dir(path.parent().unwrap_or(std::path::Path::new(".")))
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Result::ok)
-                        .map(|e| e.path())
-                        .find(|p| name(p).starts_with("builds.unreadable-") && std::fs::read(p).is_ok_and(|b| b == bytes));
-                    let aside = path.with_file_name(format!("builds.unreadable-{}.json", nexus_journal::Timestamp::now().0));
-                    let kept = match same {
-                        Some(p) => Some(p),
-                        None => std::fs::copy(&path, &aside).ok().map(|_| aside),
-                    };
-                    self.problem = None;
-                    self.notice = Some(match kept {
-                        Some(p) => format!("The saved builds file can't be read: it's kept as {}, and saving a build starts a new one.", name(&p)),
-                        None => "The saved builds file can't be read, nor kept aside: saving a build replaces it.".into(),
-                    });
+            Ok(bytes) => {
+                self.baseline = Some(bytes);
+                let bytes = self.baseline.as_deref().unwrap();
+                match parse(bytes) {
+                    Ok((list, kept)) => {
+                        self.problem = None;
+                        self.notice = (!kept.is_empty()).then(|| format!("{} entries in the saved builds file can't be read here; they're kept in it as they are.", kept.len()));
+                        (self.list, self.kept) = (list, kept);
+                    }
+                    Err(e) => {
+                        // Not a list at all: kept aside under a name of its own (once: the same file isn't copied again),
+                        // before saving starts a new one.
+                        tracing::warn!("builds.json not read: {e}");
+                        let name = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        let same = std::fs::read_dir(path.parent().unwrap_or(std::path::Path::new(".")))
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Result::ok)
+                            .map(|e| e.path())
+                            .find(|p| name(p).starts_with("builds.unreadable-") && std::fs::read(p).is_ok_and(|b| b == bytes));
+                        let aside = path.with_file_name(format!("builds.unreadable-{}.json", nexus_journal::Timestamp::now().0));
+                        let kept = match same {
+                            Some(p) => Some(p),
+                            None => write_new(&aside, bytes).ok().map(|_| aside),
+                        };
+                        self.problem = None;
+                        let Some(copy) = kept else {
+                            self.problem = Some(format!("Cannot preserve the unreadable builds file at {}. Saving is blocked.", path.display()));
+                            self.retry_at = Some(std::time::Instant::now() + std::time::Duration::from_secs(5));
+                            return;
+                        };
+                        self.notice = Some(format!("The unreadable file is kept as {}. Saving starts a new list.", name(&copy)));
+                        self.protected_copy = Some(copy);
+                    }
                 }
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => self.problem = None,
@@ -173,10 +187,18 @@ impl Builds {
 
     /// Saves a build under its name, replacing one of the same name.
     pub fn save(&mut self, build: SavedBuild) -> Result<(), String> {
-        self.ensure_loaded();
         let mut list = self.list.clone();
         match list.iter_mut().find(|b| b.name.eq_ignore_ascii_case(&build.name)) {
-            Some(b) => *b = build,
+            Some(b) => {
+                let mut updated = build;
+                updated.extra = b.extra.clone();
+                for goal in &mut updated.goals {
+                    if let Some(previous) = b.goals.iter().find(|g| g.slot == goal.slot && g.blueprint == goal.blueprint) {
+                        goal.extra = previous.extra.clone();
+                    }
+                }
+                *b = updated;
+            }
             None => list.push(build),
         }
         self.commit(list)
@@ -217,8 +239,12 @@ impl Builds {
         let Some(path) = self.path.clone() else {
             return Err(self.problem.clone().unwrap_or_else(|| "The saved builds file hasn't been read.".into()));
         };
-        match write_file(&path, &list, &self.kept) {
-            Ok(()) => {
+        match write_file(&path, &list, &self.kept, self.baseline.as_deref(), self.protected_copy.as_deref()) {
+            Ok(bytes) => {
+                self.baseline = Some(bytes);
+                if self.protected_copy.take().is_some() {
+                    self.notice = None;
+                }
                 self.list = list;
                 self.problem = None;
                 Ok(())
@@ -233,19 +259,45 @@ impl Builds {
     }
 }
 
+fn write_new(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = std::fs::File::create_new(path)?;
+    let result = file.write_all(bytes).and_then(|_| file.sync_all());
+    drop(file);
+    if result.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    result
+}
+
 /// The builds and the kept entries, written whole through a temporary file flushed to the disk before it takes the
 /// file's place, so neither a crash nor a power cut leaves half of it.
-fn write_file(path: &std::path::Path, list: &[SavedBuild], kept: &[Value]) -> std::io::Result<()> {
-    use std::io::Write;
+fn write_file(path: &std::path::Path, list: &[SavedBuild], kept: &[Value], baseline: Option<&[u8]>,
+    protected_copy: Option<&std::path::Path>) -> std::io::Result<Vec<u8>> {
     let mut entries: Vec<Value> = list.iter().map(|b| serde_json::to_value(b).map_err(std::io::Error::other)).collect::<Result<_, _>>()?;
     entries.extend(kept.iter().cloned());
     let bytes = serde_json::to_vec_pretty(&entries).map_err(std::io::Error::other)?;
-    let tmp = path.with_extension("json.tmp");
-    let mut file = std::fs::File::create(&tmp)?;
-    file.write_all(&bytes)?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&tmp, path)
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    write_new(&tmp, &bytes)?;
+    let replace = || {
+        if let Some(copy) = protected_copy && Some(std::fs::read(copy)?.as_slice()) != baseline {
+            return Err(std::io::Error::other("The protected copy changed. Reload saved builds."));
+        }
+        let current = match std::fs::read(path) {
+            Ok(value) => Some(value),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        if current.as_deref() != baseline {
+            return Err(std::io::Error::other("The file changed on disk. Reload saved builds before saving."));
+        }
+        std::fs::rename(&tmp, path)
+    };
+    if let Err(error) = replace() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error);
+    }
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -292,6 +344,9 @@ mod tests {
         assert_eq!(on_disk.len(), 4, "two builds and the two kept entries");
         assert!(on_disk.iter().any(|v| v["grade"] == "six"));
         assert!(on_disk.iter().any(|v| v["name"] == "Good" && v["later"]["x"] == 1), "a later version's field stays");
+        builds.save(SavedBuild::from_plan("Good", &plan, None)).unwrap();
+        let changed: Vec<Value> = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(changed.iter().any(|v| v["name"] == "Good" && v["later"]["x"] == 1));
         // Renaming onto a name taken, or to nothing, is refused.
         assert!(builds.rename(1, "good").is_err() && builds.rename(1, "  ").is_err());
         // Not a list at all: kept aside under a name of its own, once, and saving starts afresh.
@@ -303,6 +358,16 @@ mod tests {
         assert_eq!(asides(), 1, "the unreadable file is kept");
         Builds::default().load(path.clone());
         assert_eq!(asides(), 1, "and not copied again");
+        assert!(builds.delete(0).is_err());
+        assert_eq!(builds.list.len(), 2);
+        assert_eq!(std::fs::read(&path).unwrap(), b"{ not json");
+        std::fs::remove_file(broken.protected_copy.as_ref().unwrap()).unwrap();
+        assert!(broken.save(SavedBuild::from_plan("New", &plan, None)).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"{ not json");
+        broken.reload();
+        broken.save(SavedBuild::from_plan("New", &plan, None)).unwrap();
+        assert_eq!(asides(), 1);
+        assert_eq!(broken.list.len(), 1);
         // Without a file read, nothing is written.
         let mut unread = Builds { problem: Some("locked".into()), ..Builds::default() };
         assert!(unread.commit(Vec::new()).is_err());
@@ -323,7 +388,20 @@ fn design_02b_03_saved_build_lifecycle() {
     builds.rename(0, "Expedition").unwrap();
     let mut reopened = Builds::default();
     reopened.load(path.clone());
-    assert_eq!(reopened.find("Expedition").unwrap().to_plan(), Some(plan));
+    assert_eq!(reopened.find("Expedition").unwrap().to_plan(), Some(plan.clone()));
+    let mut editor = super::PlanUi::default();
+    editor.plan = Some(plan.clone());
+    editor.builds = builds;
+    editor.deleting = Some(0);
+    editor.saved_as = Some("Expedition".into());
+    editor.save_name = Some("Unsent".into());
+    reopened.rename(0, "Updated").unwrap();
+    assert!(editor.builds.delete(0).is_err());
+    editor.reload_builds();
+    assert!(editor.deleting.is_none() && editor.saved_as.is_none());
+    assert_eq!(editor.save_name.as_deref(), Some("Unsent"));
+    assert_eq!(editor.plan, Some(plan));
+    assert!(editor.builds.find("Updated").is_some());
     reopened.delete(0).unwrap();
     let entries: Vec<Value> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     assert!(entries.is_empty());

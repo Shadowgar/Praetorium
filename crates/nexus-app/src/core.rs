@@ -1,6 +1,7 @@
 //! The core service: loads journal history, then tails the journal live, folding everything into
 //! the shared [`Model`]. Runs on its own thread; the UI only ever takes short read locks.
 
+pub(crate) mod cockpit;
 use crossbeam_channel::{Receiver, Sender};
 use nexus_journal::index::IndexedObservation;
 use nexus_journal::watcher::CompanionUnavailable;
@@ -51,7 +52,16 @@ pub struct CoreStatus {
     pub live_events: u64,
     pub last_live: Option<Instant>,
     pub errors: Vec<String>,
+    pub(crate) cockpit: cockpit::Tracker,
     pub snapshots: HashMap<CompanionKind, SnapshotStatus>,
+}
+
+impl CoreStatus {
+    fn reset_snapshots(&mut self) {
+        crate::cockpit_trace::record(|| "invalidate source or commander change".into());
+        self.snapshots.clear();
+        self.cockpit = Default::default();
+    }
 }
 
 impl Default for CoreStatus {
@@ -66,6 +76,7 @@ impl Default for CoreStatus {
             live_events: 0,
             last_live: None,
             errors: Vec::new(),
+            cockpit: Default::default(),
             snapshots: HashMap::new(),
         }
     }
@@ -86,6 +97,8 @@ pub struct EventContext {
     pub system_name: String,
     pub system_address: u64,
     pub star_pos: Option<[f64; 3]>,
+    pub system_since: Option<Timestamp>,
+    pub station_since: Option<Timestamp>,
     pub market_id: Option<u64>,
     pub station_name: Option<String>,
     pub ship_id: Option<u64>,
@@ -96,7 +109,13 @@ impl EventContext {
     pub fn capture(m: &Model) -> EventContext {
         let Some(gs) = m.active() else { return EventContext::default() };
         let c = &gs.cmdr;
-        let st = gs.location.station.as_ref().filter(|_| gs.location.docked);
+        let system = crate::station::departure(gs).filter(|_| !gs.game_stopped());
+        let visit = gs.location.station.as_ref().and_then(|s| {
+            let at = crate::station::station_time(gs, s)?;
+            (system.is_some() && gs.journal_docked() && at >= gs.session.start && s.market_id != 0)
+                .then_some((s, at))
+        });
+        let st = visit.map(|(s, _)| s);
         EventContext {
             source_generation: m.source_generation(),
             commander_generation: m.active_generation(),
@@ -107,9 +126,15 @@ impl EventContext {
             // EDDN: these flags may only come from LoadGame (absent key = omitted).
             horizons: c.load_game_flags.0,
             odyssey: c.load_game_flags.1,
-            system_name: gs.location.system.clone(),
-            system_address: gs.location.system_address,
-            star_pos: gs.location.star_pos,
+            system_name: system.unwrap_or_default().to_owned(),
+            system_address: system.map_or(0, |_| gs.location.system_address),
+            star_pos: system.and_then(|_| crate::station::departure_pos(gs)),
+            system_since: system.map(|_| if gs.journal_arrival_in_session && gs.location.last_arrival >= gs.session.start {
+                gs.location.last_arrival
+            } else {
+                visit.map_or(gs.session.start, |(_, at)| at)
+            }),
+            station_since: visit.map(|(_, at)| at),
             market_id: st.map(|s| s.market_id),
             // The journal's own spelling: uploads send what the game wrote.
             station_name: st.map(|s| s.journal_name.clone()),
@@ -144,7 +169,7 @@ pub struct Core {
     /// All discovered journal events. Raw reads check the indexed file and line identity.
     pub index: Arc<RwLock<JournalIndex>>,
     pub status: Arc<RwLock<CoreStatus>>,
-    pub alerts: Receiver<Alert>,
+    pub alerts: Receiver<((u64, u64), Option<u64>, Alert)>,
     subscribers: Arc<RwLock<Vec<Sender<LiveMsg>>>>,
     scope_listener: Arc<ScopeListener>,
     stop: Arc<AtomicBool>,
@@ -225,7 +250,7 @@ fn run(
     status: Arc<RwLock<CoreStatus>>,
     subscribers: Arc<RwLock<Vec<Sender<LiveMsg>>>>,
     scope_listener: Arc<ScopeListener>,
-    alert_tx: Sender<Alert>,
+    alert_tx: Sender<((u64, u64), Option<u64>, Alert)>,
     stop: Arc<AtomicBool>,
     repaint: impl Fn(),
     mut history_sink: Option<HistorySink>,
@@ -259,7 +284,7 @@ fn run(
         {
             let mut status = status.write();
             status.phase = Phase::Starting;
-            status.snapshots.clear();
+            status.reset_snapshots();
         }
         repaint();
     }
@@ -278,7 +303,7 @@ fn replay_and_follow(
     status: &RwLock<CoreStatus>,
     subscribers: &RwLock<Vec<Sender<LiveMsg>>>,
     scope_listener: &ScopeListener,
-    alert_tx: &Sender<Alert>,
+    alert_tx: &Sender<((u64, u64), Option<u64>, Alert)>,
     stop: &AtomicBool,
     repaint: &impl Fn(),
     mut history_sink: Option<HistorySink>,
@@ -381,6 +406,7 @@ fn replay_and_follow(
         st.current_file = current.as_ref().map(|f| f.file_name.clone());
     }
     tracing::info!(files = total, ms = status.read().load_ms, "journal history loaded");
+    crate::cockpit_trace::record(|| format!("history files={total} ms={:.1} skipped={skipped}", status.read().load_ms));
     repaint();
 
     // ---- 2. live ------------------------------------------------------------------------
@@ -410,6 +436,7 @@ fn replay_and_follow(
                 break;
             }
         }
+        let (alert_scope, alert_ship);
         let mut alerts = Alerts::live();
         alerts.high_value_threshold = scan_alert_threshold.load(Ordering::Relaxed);
         quiet.high_value_threshold = alerts.high_value_threshold;
@@ -426,16 +453,34 @@ fn replay_and_follow(
                         }
                         let ctx = EventCtx { ts: le.raw.ts, name: &le.raw.name, line: &le.raw.line, live };
                         let commander_generation = m.active_generation();
+                        let previous_ship = m.active().and_then(|gs| gs.fleet.current_ship_id);
+                        let queued = alerts.items.len();
                         let target = if live { &mut alerts } else { &mut quiet };
                         if !guarded(|| m.apply(&ctx, &le.event, target)) {
+                            status.write().cockpit = Default::default();
                             failed.push(format!("A {} event couldn't be handled and was skipped.", le.raw.name));
                             continue;
                         }
                         if m.active_generation() != commander_generation {
+                            alerts.items.clear();
                             update_scope(&m);
-                            status.write().snapshots.clear();
+                            status.write().reset_snapshots();
                         }
                         snapshots.announce(&m, ctx.name, ctx.ts);
+                        let boundary = status.write().cockpit.journal(&m, ctx.name, ctx.ts);
+                        let ship_changed = previous_ship != m.active().and_then(|gs| gs.fleet.current_ship_id);
+                        if ship_changed && m.active_generation() == commander_generation {
+                            retire_previous_ship(&mut alerts.items, queued);
+                        }
+                        if crate::launch::tracing_cockpit() {
+                            crate::cockpit_trace::journal(
+                                ctx.ts,
+                                live,
+                                m.active_generation() != commander_generation,
+                                ship_changed,
+                                boundary,
+                            );
+                        }
                         index_observation(&mut index.write(), &m, live_file_id, le.raw.source.offset, &ctx);
                         if live && m.verified_fid().is_some() {
                             let ectx = EventContext::capture(&m);
@@ -446,13 +491,31 @@ fn replay_and_follow(
                         let decision = snapshots.admit(&m, &c);
                         status.write().snapshots.insert(c.kind(), decision);
                         if !decision.accepted() {
+                            if let Companion::Status(st) = &c {
+                                status
+                                    .write()
+                                    .cockpit
+                                    .observe(&m, st, decision, Timestamp::now());
+                            }
+                            continue;
+                        }
+                        // Recover switches on startup without replaying old balances or location.
+                        if let Companion::Status(st) = &c && st.timestamp < m.last_event {
+                            status.write().cockpit.observe(&m, st, decision, Timestamp::now());
                             continue;
                         }
                         let live = observed_live && c.timestamp() >= live_from;
                         let target = if live { &mut alerts } else { &mut quiet };
                         if !guarded(|| m.apply_companion(&c, live, target)) {
+                            if c.kind() == CompanionKind::Status { status.write().cockpit = Default::default(); }
                             failed.push(format!("{} couldn't be handled and was skipped.", c.kind().file_name()));
                             continue;
+                        }
+                        if let Companion::Status(st) = &c {
+                            status
+                                .write()
+                                .cockpit
+                                .observe(&m, st, decision, Timestamp::now());
                         }
                         if let (Companion::Market(_, raw), Some(sink)) = (&c, history_sink.as_mut()) {
                             sink("Market", raw);
@@ -466,7 +529,14 @@ fn replay_and_follow(
                             CompanionUnavailable::Missing => SnapshotStatus::Missing,
                             CompanionUnavailable::Incomplete => SnapshotStatus::Incomplete,
                         };
-                        status.write().snapshots.insert(kind, observation);
+                        let mut state = status.write();
+                        state.snapshots.insert(kind, observation);
+                        if kind == CompanionKind::Status {
+                            state.cockpit.unavailable(observation);
+                            crate::cockpit_trace::record(|| {
+                                format!("status unavailable={observation:?}")
+                            });
+                        }
                     }
                     WatchMsg::FileOpened(f, identity) => {
                         duplicate_file = !identities.insert(identity);
@@ -474,8 +544,9 @@ fn replay_and_follow(
                             let previous = m.active_generation();
                             begin_file(&mut m, &mut current, &f);
                             if m.active_generation() != previous {
+                                alerts.items.clear();
                                 update_scope(&m);
-                                status.write().snapshots.clear();
+                                status.write().reset_snapshots();
                             }
                             live_file_id = index.write().bind_file(f.path.clone(), identity);
                             status.write().current_file = Some(f.file_name);
@@ -500,6 +571,12 @@ fn replay_and_follow(
                     }
                 }
             }
+            // A watch batch may span a commander change. Never relabel earlier alerts.
+            alert_scope = (m.source_generation(), m.active_generation());
+            alert_ship = m.active().and_then(|gs| gs.fleet.current_ship_id);
+            if m.verified_fid().is_none() {
+                alerts.items.clear();
+            }
         }
         {
             let mut st = status.write();
@@ -515,7 +592,7 @@ fn replay_and_follow(
             return false;
         }
         for a in alerts.items {
-            let _ = alert_tx.send(a);
+            let _ = alert_tx.send((alert_scope, alert_ship, a));
         }
         if !forward.is_empty() {
             let mut subs = subscribers.write();
@@ -571,6 +648,9 @@ impl SnapshotScope {
         if model.verified_fid().is_some()
             && let Some(kind) = CompanionKind::from_event_name(name)
         {
+            if kind == CompanionKind::NavRoute && self.announced.get(&kind).is_some_and(|(at, _)| timestamp < *at) {
+                return;
+            }
             self.announced.insert(kind, (timestamp, name == "NavRouteClear"));
         }
     }
@@ -589,12 +669,13 @@ impl SnapshotScope {
         }
         if kind == CompanionKind::Status {
             // Status has no announcement or FID. Only use it with current, dated session evidence.
-            if !self.local_profile || model.active().is_none_or(|gs| gs.game_stopped()) {
+            if ts > Timestamp::now()
+                || !self.local_profile
+                || model.active().is_none_or(|gs| gs.game_stopped())
+            {
                 return SnapshotStatus::Unknown;
             }
-            if ts < model.last_event {
-                return SnapshotStatus::Stale;
-            }
+            // The cockpit tracker verifies session, vehicle and ship boundaries separately.
         } else {
             let Some((announced, cleared)) = self.announced.get(&kind).copied() else { return SnapshotStatus::Unknown };
             if cleared || ts < announced {
@@ -603,14 +684,16 @@ impl SnapshotScope {
             if ts != announced {
                 return SnapshotStatus::Unknown;
             }
-            if let Companion::Market(market, _) = companion {
-                let Some(gs) = model.active() else { return SnapshotStatus::Unknown };
-                let loc = &gs.location;
-                if !loc.docked || !market.star_system.eq_ignore_ascii_case(&loc.system)
-                    || loc.station.as_ref().is_none_or(|station| station.market_id != market.market_id)
-                {
-                    return SnapshotStatus::Unknown;
-                }
+            let visit = match companion {
+                Companion::Market(m, _) => Some((m.market_id, &m.star_system, &m.station_name)),
+                Companion::Outfitting(m, _) => Some((m.market_id, &m.star_system, &m.station_name)),
+                Companion::Shipyard(m, _) => Some((m.market_id, &m.star_system, &m.station_name)),
+                _ => None,
+            };
+            if let Some((market, system, name)) = visit
+                && model.active().is_none_or(|g| !crate::station::matches_visit(g, market, system, name, ts))
+            {
+                return SnapshotStatus::Unknown;
             }
             // A newer typed event may already have mutated the same projection.
             if matches!(kind, CompanionKind::Cargo | CompanionKind::ShipLocker | CompanionKind::Backpack | CompanionKind::NavRoute)
@@ -741,6 +824,74 @@ mod tests {
     }
 
     #[test]
+    fn capture_retires_location_on_login_jump_and_commander_return() {
+        let mut m = Model::default();
+        let mut scope = SnapshotScope::default();
+        m.begin_journal_session(start());
+        apply(&mut m, &mut scope, OWNER_A);
+        let arrival = r#"{"timestamp":"2026-09-05T00:13:30Z","event":"Location","StarSystem":"Sol","SystemAddress":17,"StarPos":[1,2,3],"Docked":true,"StationName":"Port","MarketID":42}"#;
+        let absent = |m: &Model| {
+            let c = EventContext::capture(m);
+            assert!(c.system_name.is_empty() && c.system_address == 0 && c.star_pos.is_none());
+            assert!(c.station_name.is_none() && c.market_id.is_none());
+        };
+        apply(&mut m, &mut scope, arrival);
+        let ctx = EventContext::capture(&m);
+        assert_eq!(ctx.star_pos, Some([1., 2., 3.]));
+        assert_eq!(ctx.market_id, Some(42));
+        apply(&mut m, &mut scope, OWNER_B);
+        apply(&mut m, &mut scope, OWNER_A);
+        absent(&m);
+        apply(&mut m, &mut scope, r#"{"timestamp":"2026-09-05T00:13:30Z","event":"Location","StarSystem":"Sol","SystemAddress":17}"#);
+        let partial = EventContext::capture(&m);
+        assert_eq!(partial.system_name, "Sol");
+        assert_eq!(partial.star_pos, None);
+        apply(&mut m, &mut scope, arrival);
+        apply(&mut m, &mut scope, r#"{"timestamp":"2026-09-05T00:13:31Z","event":"LoadGame","FID":"F1","Commander":"One","Ship":"Sidewinder","ShipID":1,"Credits":7}"#);
+        absent(&m);
+        apply(&mut m, &mut scope, r#"{"timestamp":"2026-09-05T00:13:32Z","event":"Docked","StarSystem":"Sol","SystemAddress":17,"StationName":"Port","MarketID":42}"#);
+        let dock = EventContext::capture(&m);
+        assert_eq!(dock.market_id, Some(42));
+        assert_eq!(dock.star_pos, None);
+        apply(&mut m, &mut scope, r#"{"timestamp":"2026-09-05T00:13:33Z","event":"Undocked","StationName":"Port","MarketID":42}"#);
+        apply(&mut m, &mut scope, r#"{"timestamp":"2026-09-05T00:13:34Z","event":"StartJump","JumpType":"Hyperspace","StarSystem":"Next"}"#);
+        absent(&m);
+    }
+
+    #[test]
+    fn station_files_require_the_matching_journal_visit() {
+        let mut model = Model::default();
+        let mut snapshots = SnapshotScope::default();
+        model.begin_journal_session(start());
+        apply(&mut model, &mut snapshots, OWNER_A);
+        apply(&mut model, &mut snapshots, r#"{"timestamp":"2026-09-05T00:13:30Z","event":"Docked","StarSystem":"Sol","SystemAddress":17,"StationName":"Port","MarketID":42}"#);
+        for (kind, name) in [(CompanionKind::Market, "Market"), (CompanionKind::Shipyard, "Shipyard"), (CompanionKind::Outfitting, "Outfitting")] {
+            let stamp = "2026-09-05T00:13:31Z";
+            snapshots.announce(&model, name, Timestamp::parse(stamp).unwrap());
+            let file = |station: &str| Companion::parse(kind, &serde_json::json!({
+                "event":name, "timestamp":stamp, "StationName":station, "StarSystem":"Sol", "MarketID":42
+            }).to_string()).unwrap();
+            assert!(!snapshots.admit(&model, &file("Previous")).accepted());
+            assert!(snapshots.admit(&model, &file("Port")).accepted());
+        }
+    }
+
+    #[test]
+    fn delayed_clear_does_not_displace_a_newer_route_announcement() {
+        let mut model = Model::default();
+        let mut snapshots = SnapshotScope::default();
+        model.begin_journal_session(start());
+        apply(&mut model, &mut snapshots, OWNER_A);
+        apply(&mut model, &mut snapshots, r#"{"timestamp":"2026-09-05T00:13:32Z","event":"NavRoute"}"#);
+        apply(&mut model, &mut snapshots, r#"{"timestamp":"2026-09-05T00:13:31Z","event":"NavRouteClear"}"#);
+        let plotted = Companion::parse(CompanionKind::NavRoute,
+            r#"{"timestamp":"2026-09-05T00:13:32Z","event":"NavRoute","Route":[{"StarSystem":"Beta","SystemAddress":200}]}"#).unwrap();
+        assert_eq!(snapshots.admit(&model, &plotted), SnapshotStatus::Current);
+        model.apply_companion(&plotted, false, &mut Alerts::disabled());
+        assert_eq!(model.active().unwrap().route_remaining()[0].star_system, "Beta");
+    }
+
+    #[test]
     fn stale_or_previous_owner_snapshots_do_not_replace_current_state() {
         let mut model = Model::default();
         let mut snapshots = SnapshotScope::default();
@@ -756,4 +907,28 @@ mod tests {
         apply(&mut model, &mut snapshots, OWNER_B);
         assert!(!snapshots.admit(&model, &cargo).accepted());
     }
+}
+
+/// Keep alerts raised by the switching event itself and non-ship messages in the batch.
+fn retire_previous_ship(items: &mut Vec<Alert>, queued: usize) {
+    let mut index = 0;
+    items.retain(|a| {
+        let keep = index >= queued || !crate::alert_history::ship_specific(a);
+        index += 1;
+        keep
+    });
+}
+
+#[test]
+fn ship_change_in_a_batch_keeps_new_warnings_and_non_ship_alerts() {
+    use nexus_model::{AlertKind, Priority};
+    let alert = |kind, title: &str| Alert::new(Timestamp::now(), kind, Priority::High, title);
+    let mut items = vec![
+        alert(AlertKind::Navigation, "Old fuel"),
+        alert(AlertKind::Missions, "Deadline"),
+        alert(AlertKind::Combat, "Old hull"),
+        alert(AlertKind::Navigation, "New fuel"),
+    ];
+    retire_previous_ship(&mut items, 3);
+    assert_eq!(items.iter().map(|a| a.title.as_str()).collect::<Vec<_>>(), ["Deadline", "New fuel"]);
 }

@@ -39,6 +39,7 @@ pub(super) struct Revision {
     live: bool,
     location: Option<(u64, Option<u32>, Timestamp, bool, bool)>,
     ship: Option<(u64, Timestamp)>,
+    survey: Option<(usize, usize, u64, Option<Timestamp>, bool)>,
     searches: Option<u64>,
 }
 
@@ -51,6 +52,7 @@ pub(super) enum Intent {
     Rewards,
     Redeem,
     Alternatives,
+    Review,
     Change,
 }
 
@@ -61,6 +63,16 @@ pub(super) fn intent(question: &str) -> Option<Intent> {
         .replace('’', "'")
         .to_ascii_lowercase();
     let question = question.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Match complete status and review requests only. Extra clauses need reasoning.
+    let words: Vec<_> = question.split_whitespace().collect();
+    match words.as_slice() {
+        ["what", "is", "my" | "our", "current" | "active", "mission"] => return Some(Intent::Context),
+        ["what" | "how", rest @ .., "have", "i", "actually", "earned"]
+            if rest.is_empty() || *rest == ["much"] => return Some(Intent::Rewards),
+        ["can", "we" | "i", "change" | "replace", "my" | "our" | "the", "mission"] =>
+            return Some(Intent::Change),
+        _ => {}
+    }
     Some(match question.as_str() {
         "show mission context"
         | "what is my mission"
@@ -87,8 +99,9 @@ pub(super) fn intent(question: &str) -> Option<Intent> {
         "where should i redeem my data"
         | "where can i redeem my data"
         | "where should i sell my biological data" => Intent::Redeem,
-        "are there more profitable alternatives"
-        | "what are the alternatives"
+        "make that a mission" | "turn that into a mission" | "create a mission from that research"
+        | "review the recommended mission" | "make this a mission" => Intent::Review,
+        "what are the alternatives"
         | "show mission alternatives" => Intent::Alternatives,
         "can we change the current plan"
         | "can we change the plan"
@@ -99,11 +112,20 @@ pub(super) fn intent(question: &str) -> Option<Intent> {
     })
 }
 
-pub(super) fn explicit(question: &str) -> bool {
-    question
-        .to_ascii_lowercase()
-        .split(|ch: char| !ch.is_ascii_alphabetic())
-        .any(|word| word == "mission")
+/// A new current-state question can rebind after acceptance or replacement.
+/// Historical or anaphoric requests need the original anchor to remain valid.
+pub(super) fn current_request(question: &str, intent: Option<Intent>) -> bool {
+    let lower = question.to_ascii_lowercase();
+    let words: Vec<_> = lower.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty()).collect();
+    if (words.contains(&"it") && !matches!(words.as_slice(), ["is" | "would", "it", ..]))
+        || words.iter().any(|word| matches!(*word, "previous" | "earlier" | "former" | "old"
+        | "that" | "those" | "its" | "them" | "did" | "was" | "were"))
+        || words.windows(2).any(|pair| matches!(pair, ["this", "mission" | "plan" | "planet" | "one"])) {
+        return false;
+    }
+    matches!(intent, Some(Intent::Next | Intent::Progress | Intent::Context | Intent::Rewards))
+        || super::native::gameplay(question) && !matches!(intent, Some(Intent::Change | Intent::Why | Intent::Review))
 }
 
 impl<'a> Context<'a> {
@@ -137,6 +159,12 @@ impl<'a> Context<'a> {
                     g.location.docked,
                 )
             }),
+            survey: game.and_then(|g| g.exploration.current_system()).map(|system| (
+                system.bodies.values().filter(|body| body.has_scan).count(),
+                system.bodies.values().filter(|body| body.mapped).count(),
+                system.bodies.values().map(|body| u64::from(body.bio_signals)).sum(),
+                system.sold_at, system.lost,
+            )),
             ship: game
                 .and_then(|g| g.fleet.current())
                 .map(|ship| (ship.id, ship.loadout_ts)),
@@ -166,22 +194,65 @@ impl<'a> Context<'a> {
             "Objective lifecycle · {}",
             objective.status.label()
         )];
+        if active && let Some(sale) = memory.pending_sale(id) {
+            facts.push(format!("Completed activity pending redemption · {sale}"));
+        }
+        if let Some(view) = memory.current_mission(id) {
+            facts.push(view.status);
+            if active { facts.extend(view.action); }
+            facts.extend(view.rewards);
+            facts.extend(view.progress);
+        } else {
+            facts.push("No accepted mission for the conversation objective.".into());
+        }
+        if active && crate::objectives::goal::researches_income(&objective.draft) {
+            facts.push("Income objective. Unaccepted opportunities are estimates.".into());
+            let evidence = AssessmentEvidence::capture(self.model, self.live);
+            if let Some(game) = evidence.game().filter(|_| evidence.verified_arrival())
+                && let Some(system) = game.exploration.current_system()
+                    .filter(|system| system.address == game.location.system_address)
+            {
+                let local = crate::objectives::plan::spatial::LocalSurvey::new(game, system);
+                let reference = local.reference.map(|body| body.name.as_str());
+                let scope = if memory.has_current_mission(id) {
+                    "alternative only, retain accepted mission"
+                } else { "survey only, review proposal in Objectives" };
+                let mut scans: Vec<_> = system.bodies.values()
+                    .filter(|body| body.has_scan && body.is_mappable()
+                        && evidence.current(body.scanned) && body.scanned <= game.last_event)
+                    .map(|body| (crate::objectives::plan::mapping_gain(body), body)).collect();
+                scans.sort_by_key(|(_, body)| local.rank(body));
+                facts.push(format!("{} current journal planet scans in {}. Coverage may be incomplete. Review only in Objectives. Group is a clue. Verify ship distance and approach time before comparing net Cr/h. Allow for data loss and redemption.", scans.len(), system.name));
+                let benchmark = scans.iter().filter_map(|(gain, _)| *gain).max();
+                for (gain, body) in scans.into_iter().take(6) {
+                    let mut row = serde_json::json!({
+                        "body": body.name, "commander_mapped": body.mapped, "map_sold": body.map_sold,
+                        "estimated_extra_dss_cr": gain, "bio_signals_recorded": body.bio_signals,
+                        "arrival_star_ls": (body.distance_ls.is_finite() && body.distance_ls > 0.0).then(|| body.distance_ls.round()),
+                        "last_body": reference, "cluster": local.cluster(body), "scope": scope,
+                        "ship_ls": null, "eta_min": null, "net_cr_h": null,
+                    });
+                    if let Some(percent) = gain.zip(benchmark).and_then(|(a,b)|
+                        crate::objectives::plan::spatial::LocalSurvey::break_even_percent(a,b)) {
+                        row["gross_rate_beats_top_payout_if_total_time_below_pct_of_its_time"] = percent.into();
+                    }
+                    facts.push(row.to_string());
+                }
+            } else {
+                facts.push("Current journal location unverified. Do not assume a current survey.".into());
+            }
+        }
         if active && !memory.has_current_mission(id) {
             let recommendations = self.shareable_recommendations(id, snapshot);
             if recommendations.is_empty() {
                 facts.push("Current recommendation evidence is unavailable for sharing.".into());
             }
-            facts.extend(recommendations);
-        }
-        if let Some(view) = memory.mission_view(id) {
-            facts.push(view.status);
-            if active {
-                facts.extend(view.action);
+            // Keep the visible proposal ahead of the bounded survey so it cannot
+            // be silently displaced by a long list of alternative bodies.
+            if let Some(first) = recommendations.first() {
+                facts.insert(1, first.clone());
+                facts.extend(recommendations.into_iter().skip(1));
             }
-            facts.extend(view.rewards);
-            facts.extend(view.progress);
-        } else {
-            facts.push("No accepted mission for the conversation objective.".into());
         }
         // The summary contains scoped planner and mission facts. Free-form saved text,
         // account identifiers, raw events and cached Frontier research stay local.
@@ -189,11 +260,10 @@ impl<'a> Context<'a> {
     }
 
     fn shareable_recommendations(self, id: Id, snapshot: (&Memory, i64)) -> Vec<String> {
-        let Some(plan) = self
-            .plan
-            .and_then(|input| input.generate(id).ok())
-            .and_then(|plan| plan.mission)
-        else {
+        let Some(proposal) = self.plan.and_then(|input| input.recommendation(id)) else {
+            return Vec::new();
+        };
+        let Some(plan) = proposal.mission.as_ref() else {
             return Vec::new();
         };
         let evidence =
@@ -211,11 +281,15 @@ impl<'a> Context<'a> {
                     offer.id == displayed.id
                         && offer.destination == displayed.destination
                         && offer.action == displayed.action
-                        && offer.outcome == displayed.outcome
+                        // A dock quote can reprice the same trade locally. Only the
+                        // independent hosted projection may supply amounts here.
+                        && (offer.outcome == displayed.outcome || offer.id.starts_with("trade/"))
                         && offer.requires == displayed.requires
                 })?;
-                let label = if position == 0 {
-                    "Leading candidate"
+                let label = if offer.id.starts_with("trade/") {
+                    "Trade estimate from shared evidence only. Verify the local price in Objectives"
+                } else if position == 0 {
+                    "Leading candidate (Dashboard proposal, review in Objectives)"
                 } else {
                     "Reviewed alternative"
                 };
@@ -233,6 +307,12 @@ impl<'a> Context<'a> {
         let (memory, _) = self.snapshot?;
         let objective = memory.objective(id)?;
         let active = memory.active == Some(id);
+        if active && matches!(intent, Intent::Progress | Intent::Next | Intent::Context)
+            && let Some(report) = crate::ai_tools::engineering::progress(&objective.draft,
+                crate::objectives::assessment::AssessmentEvidence::capture(self.model, self.live))
+        {
+            return Some((report, Vec::new()));
+        }
         let mission = memory.mission_view(id);
         let running = memory.has_current_mission(id);
         let mut lines = Vec::new();
@@ -241,17 +321,47 @@ impl<'a> Context<'a> {
         let mut next_evidence = None;
         if let Some(view) = &mission
             && !matches!(intent, Intent::Rewards)
-            && (!matches!(intent, Intent::Next) || running)
+            && (running || matches!(intent, Intent::Progress))
         {
-            lines.push(view.status.clone());
+            lines.push(if view.historical {
+                format!("Mission history · {}", view.status)
+            } else { view.status.clone() });
+            if let Some(leg) = &view.leg {
+                lines.push(format!("Next stop / {} / {}", leg.target(), leg.task));
+            }
+            lines.push(view.journal_summary());
         }
-        let generate = || {
-            self.plan
-                .and_then(|input| input.generate(id).ok())
-                .and_then(|plan| plan.mission)
-        };
+        let proposal = self.plan.filter(|_| active && !running).and_then(|p| p.recommendation(id));
+        let generate = || proposal.as_ref()?.mission.as_ref();
         match intent {
+            Intent::Review => {
+                if running {
+                    lines.push("Keep the accepted mission until you explicitly review a replacement in Objectives.".into());
+                } else if let Some(input) = self.plan
+                    && let Some(plan) = proposal.as_ref().filter(|p| input.is_current(p))
+                    && let Some(primary) = plan.primary()
+                    && let Some(game) = self.model.active()
+                    && let Some(choice) = plan.unique_choice(&game.location.system, &primary.id)
+                    && input.mission_choices(plan).contains(&choice)
+                {
+                    lines.push(format!("Current ranked option for review at {}. {}. {}",choice.preview_system_name(),primary.evidence,primary.outcome));
+                    if let Some(debt) = game.liabilities.last() {
+                        lines.push(format!("Check local access and settlement before departure. Unresolved journal entry · {}", debt.label()));
+                    }
+                    lines.extend(choice.preview_steps());
+                    blocks.push(Block::Action(Action::OpenObjective(id)));
+                    lines.push("Confirm the destination and accept the matching plan in Objectives. Nothing has been accepted yet.".into());
+                } else {
+                    lines.push("No current evidence-backed plan matches the recommendation. Refresh research for the active goal and review the supported alternatives in Objectives.".into());
+                }
+            }
             Intent::Context => {
+                if active && running {
+                    lines.extend(mission.as_ref().and_then(|view| view.action.clone()));
+                } else if active {
+                    lines.push("No accepted mission is currently in progress.".into());
+                    if let Some(sale) = memory.pending_sale(id) { lines.push(sale.into()); }
+                }
                 if !objective.draft.constraints.is_empty() {
                     lines.push(format!(
                         "Saved constraints · {}",
@@ -259,6 +369,7 @@ impl<'a> Context<'a> {
                     ));
                 }
                 let evidence = AssessmentEvidence::capture(self.model, self.live);
+                lines.extend(evidence.resources());
                 if let Some(game) = evidence.game() {
                     let location = &game.location;
                     if game.journal_arrival_in_session
@@ -280,11 +391,10 @@ impl<'a> Context<'a> {
                         ship.display_name()
                     ));
                 }
-                if active && let Some(plan) = generate() {
-                    lines.push(plan.opportunity_summary());
-                }
+
             }
-            Intent::Why if running || !active => {
+            Intent::Why if active && running => return None,
+            Intent::Why if !active => {
                 lines.push(
                     "The original ranking is unavailable for this accepted or historical mission."
                         .into(),
@@ -296,16 +406,24 @@ impl<'a> Context<'a> {
             Intent::Why => {
                 if let Some(plan) = generate() {
                     lines.push(plan.opportunity_summary());
-                    if let Some(details) = plan.research_details() {
-                        lines.push(details.into());
+                    if let Some(best) = plan.ranked_opportunities().first() {
+                        lines.push(best.requires.clone());
+                        lines.push(best.evidence.clone());
                     }
-                    lines.extend(plan.options().into_iter().take(3));
                 } else {
-                    lines.push("There is no supported recommendation for this objective in the available evidence.".into());
+                    return None;
                 }
             }
             Intent::Next => {
-                if !active {
+                if active && let Some(sale) = memory.pending_sale(id) {
+                    lines.push(sale.into());
+                    recommend = true;
+                    if memory.awaiting_collection_redemption(id)
+                        && let Some(outlet) = self.plan.and_then(|p| p.redemption_line(id))
+                    {
+                        lines.push(outlet);
+                    }
+                } else if !active {
                     lines.push("This selected objective is inactive. Its saved mission details are historical.".into());
                 } else if let Some(view) = mission.as_ref().filter(|_| running) {
                     recommend = view.action.is_some();
@@ -313,6 +431,7 @@ impl<'a> Context<'a> {
                     lines.extend(self.plan.and_then(|input| input.recovery_line(id)));
                 } else if let Some(plan) = generate() {
                     recommend = true;
+                    if let Some(change) = self.plan.and_then(|p| p.proposal_change(id)) { lines.push(change.into()); }
                     use crate::objectives::executive::Decision;
                     match plan.executive_decision() {
                         Some(Decision::Conditional {
@@ -365,9 +484,6 @@ impl<'a> Context<'a> {
                     );
                 }
                 if mission.is_some() || recommend {
-                    if let Some(view) = mission.as_ref().filter(|_| !running) {
-                        blocks.push(Block::text(&view.status));
-                    }
                     blocks.push(Block::Action(Action::OpenObjective(id)));
                 }
             }
@@ -390,6 +506,7 @@ impl<'a> Context<'a> {
                 }
             }
             Intent::Rewards => {
+                if active && let Some(sale) = memory.pending_sale(id) { lines.push(sale.into()); }
                 let mission = if !running && mission.as_ref().is_some_and(|view| !view.completed) {
                     memory.completed_mission_view(id).or(mission)
                 } else {
@@ -404,6 +521,12 @@ impl<'a> Context<'a> {
                         "Latest recorded mission"
                     };
                     lines.push(format!("{scope} · {}", view.status));
+                    if view.trade {
+                        lines.push("Ordinary commodity trade · Market sales establish proceeds independently of contracts.".into());
+                        if let Some(costs)=&view.settlement.recorded_expenses {
+                            lines.push(format!("Operating expenses · {costs}"));
+                        }
+                    }
                     if view.rewards.is_empty() {
                         lines.push("There are no recorded rewards for this mission.".into());
                     } else {
@@ -422,7 +545,7 @@ impl<'a> Context<'a> {
                     );
                 }
                 if active
-                    && !running
+                    && !running && memory.completed_mission_view(id).is_none()
                     && let Some(plan) = generate()
                 {
                     lines.push(format!("Current opportunity · {}\nOpportunity values are estimates. Realized rewards require journal receipts.", plan.opportunity_summary()));
@@ -450,19 +573,14 @@ impl<'a> Context<'a> {
                         lines.push("There are no validated replacement options for this accepted mission in the current evidence.".into());
                     }
                 } else if let Some(plan) = generate() {
-                    lines.push(plan.opportunity_summary());
-                    let options = plan.options();
+                    lines.push(plan.compare_income().unwrap_or_else(|| plan.opportunity_summary()));
                     let ranked = plan.ranked_opportunities();
                     if active && ranked.len() > 1 {
                         blocks.push(Block::Table(project::comparison(ranked)));
+                        lines.push("Open Alternatives in Objectives for time, cost, readiness and source details.".into());
+                    } else {
+                        lines.push("There are no comparable alternatives in the available evidence.".into());
                     }
-                    if options.is_empty() {
-                        lines.push(
-                            "There are no comparable alternatives in the available evidence."
-                                .into(),
-                        );
-                    }
-                    lines.extend(options);
                 } else {
                     lines.push("There are no comparable alternatives in the available evidence for this objective.".into());
                 }

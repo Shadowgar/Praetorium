@@ -87,6 +87,11 @@ fn build() -> Index {
     Index { sections, df, avg_len }
 }
 
+/// Stable source material shared by the offline SQLite index and BM25.
+pub fn sections() -> impl Iterator<Item=(&'static str, &'static str)> {
+    INDEX.sections.iter().map(|s|(s.title.as_str(),s.text.as_str()))
+}
+
 /// The best-matching sections as (title, text), most relevant first.
 pub fn search(query: &str, k: usize) -> Vec<(String, String)> {
     const K1: f64 = 1.2;

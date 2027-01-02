@@ -1,4 +1,50 @@
+pub(crate) use super::goal_work::work_order;
 use super::{Criterion, Draft, MAX_TEXT, MAX_TITLE, validate_text};
+
+// A reviewed purpose, separate from the journal measurement. Never infer
+// research consent from the title of an existing manual or balance objective.
+const LOCAL_INCOME: &str = "Compare income opportunities near my current location (no fixed radius)";
+
+pub(crate) fn researches_income(draft: &Draft) -> bool {
+    draft.criterion == Criterion::OngoingIncome
+        || (matches!(draft.criterion, Criterion::CreditBalance(_)) && draft.description == LOCAL_INCOME)
+}
+
+/// A broad restatement inherits the commander's saved restrictions. A new
+/// explicit restriction or a different balance target needs separate review.
+pub(crate) fn same_income_goal(saved: &Draft, request: &Draft) -> bool {
+    if saved.criterion != request.criterion && request.criterion != Criterion::OngoingIncome {
+        return false;
+    }
+    let (Some(saved), Some(request)) = (IncomeIntent::from_draft(saved), IncomeIntent::from_draft(request)) else {
+        return false;
+    };
+    if request == IncomeIntent::default() { return true; }
+    // Compare the effective domains, independent of the order of exclusions.
+    let mut left = saved;
+    let mut right = request;
+    if right.reported_system.is_none() { left.reported_system = None; }
+    if !IncomeDomain::ALL.into_iter().all(|domain| left.allows(domain) == right.allows(domain)) {
+        return false;
+    }
+    for intent in [&mut left, &mut right] {
+        intent.excluded.clear();
+        intent.required.clear();
+    }
+    left == right
+}
+
+fn income_balance(text: &str) -> Option<u64> {
+    let (intent, request) = text.trim_end_matches('.').split_once('.')?;
+    let intent = intent.trim().strip_suffix(" in this area")?;
+    if !matches!(intent, "make as much money as possible" | "make an much money as possible"
+        | "make as many credits as possible" | "maximize income" | "maximise income") {
+        return None;
+    }
+    let amount = request.trim().strip_prefix("i want ")?;
+    let number = amount.strip_suffix(" credits").or_else(|| amount.strip_suffix(" cr")).unwrap_or(amount);
+    credit_number(number)
+}
 
 /// Read one explicit target, with optional free-text fields for intent.
 pub(crate) fn interpret(input: &str) -> Result<Draft, String> {
@@ -26,7 +72,24 @@ pub(crate) fn interpret(input: &str) -> Result<Draft, String> {
         *seen = true;
         *field = value.strip_prefix(' ').unwrap_or(value).into();
     }
-    if nexus_ai::budget::TaskClass::is_income_objective(first) {
+    if let Some(bounded) = work_order(first) {
+        if seen_purpose || seen_conditions {
+            return Err("Review additional conditions in the manual editor.".into());
+        }
+        bounded.validate()?;
+        return Ok(bounded);
+    }
+    if let Some(balance) = income_balance(&lower) {
+        if seen_purpose {
+            return Err("Keep one income purpose and put restrictions under Conditions.".into());
+        }
+        draft.title = "Reach a credit balance through local income".into();
+        draft.description = LOCAL_INCOME.into();
+        draft.criterion = Criterion::CreditBalance(balance);
+        draft.validate()?;
+        return Ok(draft);
+    }
+    if nexus_ai::budget::TaskClass::has_income_signal(first) {
         draft.title = "Maximize ongoing income".into();
         draft.criterion = Criterion::OngoingIncome;
         draft.description = if seen_purpose {
@@ -132,7 +195,7 @@ pub(crate) fn whole_number(text: &str) -> Option<u64> {
     text.replace(',', "").parse().ok()
 }
 
-fn credit_number(text: &str) -> Option<u64> {
+pub(super) fn credit_number(text: &str) -> Option<u64> {
     for (suffix, scale) in [
         ("billion", 1_000_000_000),
         ("million", 1_000_000),
@@ -234,7 +297,7 @@ impl IncomeDomain {
         }
     }
 
-    fn mentioned(self, phrase: &str) -> bool {
+    pub(crate) fn mentioned(self, phrase: &str) -> bool {
         phrase.split(|ch: char| !ch.is_alphabetic()).any(|word| match self {
             Self::Trading => matches!(word, "trade" | "trading" | "hauling"),
             Self::Mining => matches!(word, "mine" | "mining"),
@@ -247,10 +310,15 @@ impl IncomeDomain {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct IncomeIntent {
+    pub(crate) mining_tonnes: Option<u64>,
+    pub(crate) commodity: Option<String>,
     pub(crate) reported_system: Option<String>,
     pub(crate) stay_in: Option<String>,
     pub(crate) radius: Option<(u32, Option<String>)>,
     pub(crate) minutes: Option<u32>,
+    pub(crate) destination: Option<String>,
+    pub(crate) ship: Option<String>,
+    pub(crate) budget: Option<u64>,
     pub(crate) preferences: Vec<String>,
     pub(crate) unresolved: Vec<String>,
     excluded: Vec<IncomeDomain>,
@@ -259,7 +327,7 @@ pub(crate) struct IncomeIntent {
 
 impl IncomeIntent {
     pub(crate) fn from_draft(draft: &Draft) -> Option<Self> {
-        if draft.criterion != Criterion::OngoingIncome {
+        if !researches_income(draft) {
             return None;
         }
         let mut intent = Self::default();
@@ -284,6 +352,22 @@ impl IncomeIntent {
             && (self.required.is_empty() || self.required.contains(&domain))
     }
 
+    pub(crate) fn permits_target(&self, system: &str) -> bool {
+        self.destination
+            .as_ref()
+            .is_none_or(|name| name.eq_ignore_ascii_case(system))
+    }
+
+    pub(crate) fn matches_ship(&self, ship: Option<&nexus_model::fleet::Ship>) -> bool {
+        self.ship.as_ref().is_none_or(|name| {
+            ship.is_some_and(|s| {
+                name.eq_ignore_ascii_case(&s.ship_type)
+                    || name.eq_ignore_ascii_case(&s.type_name)
+                    || *name == s.id.to_string()
+            })
+        })
+    }
+
     fn clause(&mut self, mut clause: &str, conditions: bool) {
         if let Some(rest) = clause.strip_prefix("i am in ").or_else(|| clause.strip_prefix("i'm in ")) {
             let (system, rest) = rest.split_once(" and ").unwrap_or((rest, ""));
@@ -297,8 +381,27 @@ impl IncomeIntent {
         }
 
         // Split attached clauses from the goal and from one another.
-        let markers = [" without ", " except ", " within ", " only ", " stay in ", " for at most ",
-            " i have ", " prefer ", " prioritize ", " avoid ", " no ", " must ", " do not ", " don't ", " never "];
+        let markers = [
+            " destination ",
+            " ship ",
+            " budget ",
+            " without ",
+            " except ",
+            " exclude ",
+            " within ",
+            " only ",
+            " stay in ",
+            " for at most ",
+            " i have ",
+            " prefer ",
+            " prioritize ",
+            " avoid ",
+            " no ",
+            " must ",
+            " do not ",
+            " don't ",
+            " never ",
+        ];
         // The "only" in this recognized prefix belongs to the restriction itself.
         let attached = clause.strip_prefix("use only ").unwrap_or(clause);
         if let Some(offset) = markers.iter().filter_map(|marker| attached.find(marker)).min() {
@@ -309,6 +412,40 @@ impl IncomeIntent {
             return;
         }
 
+        if conditions && let Some(n @ 1..=5000) = clause.strip_prefix("mine quantity ").and_then(|v| v.parse::<u64>().ok())
+            && self.mining_tonnes.is_none() {
+            self.mining_tonnes = Some(n);
+            self.required.push(IncomeDomain::Mining);
+            return;
+        }
+        if conditions && let Some(item) = clause.strip_prefix("mine commodity ")
+            && matches!(item, "tritium" | "platinum" | "painite" | "low temperature diamonds" | "monazite")
+            && self.commodity.is_none()
+        {
+            self.commodity = Some(item.into());
+            self.required.push(IncomeDomain::Mining);
+            return;
+        }
+        if let Some(amount) = clause
+            .strip_prefix("budget ")
+            .and_then(|v| credit_number(v.trim_end_matches(" cr")))
+        {
+            self.budget = Some(self.budget.map_or(amount, |old| old.min(amount)));
+            return;
+        }
+        for (prefix, field) in [
+            ("destination ", &mut self.destination),
+            ("ship ", &mut self.ship),
+        ] {
+            if let Some(value) = clause.strip_prefix(prefix).filter(|v| named_area(v)) {
+                if field.as_deref().is_some_and(|old| old != value) {
+                    self.unresolved.push(clause.into());
+                } else {
+                    *field = Some(value.into());
+                }
+                return;
+            }
+        }
         if let Some(place) = clause.strip_prefix("stay in ").filter(|place| named_area(place)) {
             if self.stay_in.as_deref().is_some_and(|saved| saved != place) {
                 self.unresolved.push(clause.into());
@@ -325,10 +462,10 @@ impl IncomeIntent {
                 return;
             }
             if clause.starts_with("within ") && let Some(radius) = distance_limit(limit) {
-                if self.radius.as_ref().is_some_and(|saved| saved != &radius) {
-                    self.unresolved.push(clause.into());
-                } else {
-                    self.radius = Some(radius);
+                match &self.radius {
+                    Some((_, anchor)) if anchor != &radius.1 => self.unresolved.push(clause.into()),
+                    Some((old, _)) if *old <= radius.0 => (),
+                    _ => self.radius = Some(radius),
                 }
                 return;
             }
@@ -338,7 +475,7 @@ impl IncomeIntent {
             return;
         }
         for (prefixes, domains) in [
-            (&["no ", "avoid ", "without ", "except ", "do not ", "don't ", "never "][..], &mut self.excluded),
+            (&["no ", "avoid ", "exclude ", "without ", "except ", "do not ", "don't ", "never "][..], &mut self.excluded),
             (&["only ", "use only "][..], &mut self.required),
         ] {
             if let Some(rest) = prefixes.iter().find_map(|prefix| clause.strip_prefix(prefix)) {
@@ -358,7 +495,7 @@ impl IncomeIntent {
             }
         }
         if conditions || clause.split_whitespace().any(|word| {
-            matches!(word, "only" | "without" | "except" | "within" | "avoid" | "must" | "never" | "no" | "stay" | "don't")
+            matches!(word, "only" | "exclude" | "without" | "except" | "within" | "avoid" | "must" | "never" | "no" | "stay" | "don't")
         }) {
             self.unresolved.push(clause.into());
         }
@@ -394,6 +531,7 @@ pub(crate) fn exploration_fortune_fixture() -> Draft {
         criterion: Criterion::CreditBalance(7_000_000_000),
         description: "Earn credits through exploration and exobiology around Colonia.".into(),
         constraints: "Avoid combat. Prioritize high-value biological discoveries. Sell biological data regularly.".into(),
+        fitting: None,
         steps: vec![super::Step {
             text: "Check the equipment".into(),
             milestone: false,
@@ -431,6 +569,7 @@ mod tests {
             "Earn as many credits as possible but don't do combat",
             "Do not do combat, maximize income",
             "Maximize income without combat",
+            "Maximize my income, but exclude combat.",
             "Maximize income; never do combat",
         ] {
             let draft = interpret(text).unwrap_or_else(|error| panic!("{text}: {error}"));
@@ -570,4 +709,15 @@ mod tests {
             assert_eq!(domain(purpose), None, "{purpose}");
         }
     }
+}
+
+#[test]
+fn repeated_income_respects_targets_and_unordered_activity_exclusions() {
+    let saved = interpret("Maximize income without mining or combat.").unwrap();
+    let again = interpret("Maximise income without combat or mining.").unwrap();
+    assert!(same_income_goal(&saved, &again));
+    let balance = interpret("Maximize income in this area. I want 7 billion").unwrap();
+    assert!(same_income_goal(&balance, &interpret("Maximize income").unwrap()));
+    assert!(!same_income_goal(&saved, &balance));
+    assert!(!same_income_goal(&saved, &interpret("Maximize income within 20 ly").unwrap()));
 }

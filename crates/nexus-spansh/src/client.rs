@@ -67,6 +67,7 @@ struct Inner {
     http: reqwest::Client,
     base_url: String,
     limiter: Semaphore,
+    cooldown: std::sync::Mutex<Option<(Instant, u16)>>,
     record_dir: Option<PathBuf>,
     record_seq: AtomicU32,
 }
@@ -203,6 +204,7 @@ impl SpanshBuilder {
                 access: self.access,
                 base_url: self.base_url,
                 limiter: Semaphore::new(self.max_concurrent),
+                cooldown: Default::default(),
                 record_dir: self.record_dir,
                 record_seq: AtomicU32::new(0),
             }),
@@ -239,7 +241,11 @@ impl Spansh {
     /// Isolated runs refuse all transport; normal runs are confined to the service's HTTPS API.
     pub fn gen2(offline: bool, max_concurrent: usize) -> Self {
         let builder = SpanshBuilder {
-            access: if offline { Access::Offline } else { Access::PublicApi },
+            access: if offline {
+                Access::Offline
+            } else {
+                Access::PublicApi
+            },
             user_agent: concat!("Praetorium/", env!("CARGO_PKG_VERSION")).into(),
             max_concurrent: max_concurrent.max(1),
             ..Default::default()
@@ -248,7 +254,11 @@ impl Spansh {
             Ok(client) => client,
             Err(error) => {
                 tracing::error!(%error, "Spansh HTTP client setup failed");
-                SpanshBuilder { access: Access::Offline, ..builder }.finish(reqwest::Client::new())
+                SpanshBuilder {
+                    access: Access::Offline,
+                    ..builder
+                }
+                .finish(reqwest::Client::new())
             }
         }
     }
@@ -282,6 +292,42 @@ impl Spansh {
         format!("{}/{}", self.inner.base_url, path.trim_start_matches('/'))
     }
 
+    // Never sleep with a permit held. All clones recheck after queueing.
+    pub(crate) fn cooldown(&self) -> Option<(Duration, u16)> {
+        let gate = self
+            .inner
+            .cooldown
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        gate.and_then(|(until, code)| {
+            until
+                .checked_duration_since(Instant::now())
+                .map(|d| (d, code))
+        })
+    }
+
+    fn defer(&self, code: u16, header: Option<&str>) {
+        let seconds = header
+            .and_then(|h| {
+                h.trim().parse::<u64>().ok().or_else(|| {
+                    chrono::DateTime::parse_from_rfc2822(h.trim())
+                        .ok()
+                        .map(|dt| (dt.timestamp() - chrono::Utc::now().timestamp()).max(0) as u64)
+                })
+            })
+            .unwrap_or(if code == 429 { 60 } else { 2 })
+            .clamp(1, 604800);
+        let until = Instant::now() + Duration::from_secs(seconds);
+        let mut gate = self
+            .inner
+            .cooldown
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if gate.is_none_or(|(previous, _)| until > previous) {
+            *gate = Some((until, code));
+        }
+    }
+
     /// Send a request (respecting the concurrency limit and cancellation) and read the body.
     async fn execute(&self, request: reqwest::RequestBuilder, url: &str) -> Result<Reply> {
         if !self.inner.access.allows(url) {
@@ -299,9 +345,25 @@ impl Spansh {
                 .acquire()
                 .await
                 .map_err(|_| Error::Cancelled)?;
+            if let Some((delay, status)) = self.cooldown() {
+                return Err(Error::Http {
+                    status,
+                    url: url.into(),
+                    message: format!("provider cooldown ({} s remaining)", delay.as_secs() + 1),
+                });
+            }
             let started = Instant::now();
             let response = request.send().await.map_err(|e| transport(url, e))?;
             let status = response.status().as_u16();
+            if matches!(status, 429 | 503) {
+                self.defer(
+                    status,
+                    response
+                        .headers()
+                        .get(reqwest::header::RETRY_AFTER)
+                        .and_then(|h| h.to_str().ok()),
+                );
+            }
             let body = Vec::from(response.bytes().await.map_err(|e| transport(url, e))?);
             tracing::debug!(%url, status, bytes = body.len(), ms = started.elapsed().as_millis() as u64, "spansh response");
             self.record(url, status, &body);
@@ -590,7 +652,10 @@ mod access_tests {
             .expect("localhost response")
             .error_for_status()
             .expect("successful response");
-        assert_eq!(mock.requests()[0].accept.as_deref(), Some("application/json"));
+        assert_eq!(
+            mock.requests()[0].accept.as_deref(),
+            Some("application/json")
+        );
     }
 
     #[test]
@@ -598,16 +663,34 @@ mod access_tests {
         let online = Spansh::gen2(false, 2);
         let offline = Spansh::gen2(true, 1);
         for endpoint in [
-            "system/42", "systems/search", "bodies/search", "stations/search",
-            "route", "generic/route", "fleetcarrier/route", "exobiology/route", "riches/route",
+            "system/42",
+            "systems/search",
+            "bodies/search",
+            "stations/search",
+            "route",
+            "generic/route",
+            "fleetcarrier/route",
+            "exobiology/route",
+            "riches/route",
             "results/job",
         ] {
-            assert!(online.inner.access.allows(&online.url(endpoint)), "{endpoint}");
-            assert!(!offline.inner.access.allows(&offline.url(endpoint)), "{endpoint}");
+            assert!(
+                online.inner.access.allows(&online.url(endpoint)),
+                "{endpoint}"
+            );
+            assert!(
+                !offline.inner.access.allows(&offline.url(endpoint)),
+                "{endpoint}"
+            );
         }
-        for url in ["https://example.invalid/api/system/42", "http://spansh.co.uk/api/system/42",
-            "https://spansh.co.uk:444/api/system/42", "https://spansh.co.uk.evil.invalid/api/system/42",
-            "https://user@spansh.co.uk/api/system/42", "https://spansh.co.uk/api/../other"] {
+        for url in [
+            "https://example.invalid/api/system/42",
+            "http://spansh.co.uk/api/system/42",
+            "https://spansh.co.uk:444/api/system/42",
+            "https://spansh.co.uk.evil.invalid/api/system/42",
+            "https://user@spansh.co.uk/api/system/42",
+            "https://spansh.co.uk/api/../other",
+        ] {
             assert!(!Access::PublicApi.allows(url), "{url}");
         }
     }
@@ -623,4 +706,17 @@ mod access_tests {
         let result = online.execute(online.inner.http.get(url), url).await;
         assert!(matches!(result, Err(Error::InvalidRequest(_))));
     }
+}
+
+#[test]
+fn retry_after_clock_is_bounded_and_cannot_be_shortened() {
+    let client = Spansh::new();
+    let date = (chrono::Utc::now() + chrono::Duration::seconds(130))
+        .format("%a, %d %b %Y %H:%M:%S GMT")
+        .to_string();
+    client.defer(429, Some(&date));
+    client.defer(503, Some("2"));
+    assert!(client.cooldown().unwrap().0.as_secs() >= 125);
+    client.defer(503, Some("999999999"));
+    assert!(client.cooldown().unwrap().0.as_secs() <= 604800);
 }

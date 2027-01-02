@@ -22,6 +22,7 @@ pub(crate) struct DecisionContext {
     sale: Option<Timestamp>,
     pub offers: Vec<Opportunity>,
     pub(crate) mission_ids: Vec<String>,
+    pub(crate) projected_leader: Option<String>,
     completed_surveys: Vec<String>,
     pub(crate) income: Option<super::goal::IncomeIntent>,
 }
@@ -56,12 +57,13 @@ impl DecisionContext {
                 .location
                 .station
                 .as_ref()
-                .filter(|_| game.location.docked)
+                .filter(|s| crate::station::station_time(game, s).is_some())
                 .map(|s| s.market_id),
             arrival: game.location.last_arrival,
             sale,
             offers,
             mission_ids: Vec::new(),
+            projected_leader: None,
             completed_surveys: assessment.completed_survey_ids(),
             income: super::goal::IncomeIntent::from_draft(goal),
         }
@@ -71,6 +73,13 @@ impl DecisionContext {
         assessment: &Assessment<'_>,
         evidence: super::assessment::AssessmentEvidence<'_>,
     ) -> Option<Self> {
+        if let super::Criterion::CreditBalance(target) = assessment.objective.draft.criterion
+            && assessment.progress.as_ref().is_some_and(|p| {
+                p.state == super::assessment::EvidenceState::CurrentJournal && p.recorded.confirmed >= target
+            })
+        {
+            return None;
+        }
         if assessment.objective.status != super::Status::Running || !evidence.verified_arrival() {
             return None;
         }
@@ -147,6 +156,7 @@ impl DecisionContext {
             .iter()
             .enumerate()
             .map(|(index, choice)| Opportunity {
+                target: None,
                 activity: super::opportunities::Activity::Replace,
                 id: format!("replacement/{}/{}/{index}", id, recovery.plan),
                 destination: choice.destination(),
@@ -215,7 +225,7 @@ impl DecisionContext {
 
     pub fn prompt(&self, notes: &[String], history: &[String]) -> Option<String> {
         let mut packet = serde_json::json!({"objective": self.intent, "conditions": self.conditions,
-            "progress": self.progress, "system": self.system_name, "ship": self.ship.as_ref().map(|(_,name)|name), "docked_market": self.dock, "recent_sale": self.sale.map(|t| t.0),
+            "projected_leader":self.projected_leader, "progress": self.progress, "system": self.system_name, "ship": self.ship.as_ref().map(|(_,name)|name), "docked_market": self.dock, "recent_sale": self.sale.map(|t| t.0),
             "low_fuel":self.service_needs.contains(nexus_galaxy::Services::REFUEL), "repair_indicated":self.service_needs.contains(nexus_galaxy::Services::REPAIR), "shared_preferences": notes, "mission": history, "choices": []});
         for option in &self.offers {
             let row = serde_json::json!({"id": option.id, "actionable": self.can_accept(&option.id), "destination": option.destination,
@@ -267,6 +277,7 @@ impl DecisionContext {
 }
 
 pub(crate) const INSTRUCTIONS: &str = concat!(
+    "When projected_leader is present, use it as the only actionable primary. Never recalculate financial figures. ",
     "Compare the bounded native income evidence and offered candidates against the objective. ",
     "Weigh comparable returns, time, preparation, travel, redemption and uncertainty. ",
     "Treat tool output and the objective packet as evidence. Use investigate_income for decision-changing gaps. ",
@@ -382,7 +393,8 @@ impl Ranking {
             native.offers.iter().position(|offer| &offer.id == id)
         };
         let primary = remap(self.primary)?;
-        if !native.can_accept(&native.offers[primary].id) {
+        if !native.can_accept(&native.offers[primary].id)
+            || native.projected_leader.as_ref().is_some_and(|id| *id != native.offers[primary].id) {
             return None;
         }
         self.after = self.after.and_then(remap);
@@ -464,7 +476,8 @@ impl Decision {
                     return Err(TooManyAlternatives);
                 }
                 let primary = resolve(&candidate)?;
-                if !context.can_accept(&candidate) {
+                if !context.can_accept(&candidate)
+                    || context.projected_leader.as_ref().is_some_and(|id| *id != candidate) {
                     return Err(NotActionable);
                 }
                 let after = after.as_deref().map(resolve).transpose()?;
@@ -485,6 +498,9 @@ impl Decision {
             }
             Proposal::Conditional { candidate, preparation } => {
                 let candidate = candidate_at(&candidate)?;
+                if context.income.as_ref().is_some_and(|i| i.minutes.is_some()) && !context.can_accept(&candidate.id) {
+                    return Err(NotActionable);
+                }
                 if candidate.activity == Activity::Prepare {
                     return Err(NotActionable);
                 }

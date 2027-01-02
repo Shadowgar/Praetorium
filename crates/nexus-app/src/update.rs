@@ -1025,3 +1025,16 @@ mod tests {
         assert!(take_exit_plan().is_none());
     }
 }
+
+#[cfg(test)]
+#[test]
+fn shell_update_notification_restores_banner() {
+    let mut prefs = UpdatePrefs::default();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let mut updater = Updater::new(false, &mut prefs, None, &std::env::temp_dir(), rt.handle().clone(), Some("update-ready"));
+    updater.banner_closed = true;
+    let mut screen = crate::interaction::Screen::new(190., 300.);
+    screen.settle(|ui| updater.sidebar_line(ui, &prefs));
+    screen.click("ready", |ui| updater.sidebar_line(ui, &prefs));
+    assert!(!updater.banner_closed);
+}

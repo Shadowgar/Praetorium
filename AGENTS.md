@@ -1,6 +1,78 @@
 # Working on Praetorium
 
-## CURRENT GOVERNANCE — 14 December 2026 — Dual-parity recovery (owner authorized)
+## RECOVERY-01 | Alpha.36 installed | OPEN - HOLD
+
+Continue draft PR #69 from installed 07d58e5761d3f4e2a5f694cc42b018eae07af726. Proposal continuity is a source correction only. Integrated M1 operation and native dual parity remain the first open gate. Preserve all 202 requirements, specialist obligations, approved designs, deferrals including STR-14 and the GPT-5.4-mini Medium ceiling. No acceptance, advancement, release or merge.
+
+## Historical RECOVERY-01 · Alpha.31 development
+
+Continue [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) from 0fc2d34f32708c9ab30e97babbbc0d31b212ebe4. Integrated M1 operation and native dual parity remain on HOLD. Retain all 202 obligations, specialist gates, approved designs and STR-14. No acceptance, release, merge or advancement.
+
+## Historical RECOVERY-01 · Alpha.30 development
+
+Continue [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) from 845f67fb419b9c4b61092011b7ba232aadb11319. Integrated M1 operation and dual parity remain the first open gate. Retain all 202 requirements, specialist gates, approved native references and STR-14. HOLD pending independent review and owner acceptance. No release, merge or advancement.
+
+Selecting a mission opens its preview in Objectives. Review the destination and steps, then accept or close it. Opening the shopping list returns to the top of Fleet. Choose a workshop to preview travel after acquiring the equipment. The Exact plotter uses the projected build before new engineering. The final range is a comparison only. Confirm the departure system, tank, scoop, cargo and workshop access. Select “Assume cargo unloaded” only for an empty-hold scenario. Return to active ship restores the previous plot options. Workshop previews cannot replace a live route.
+
+## Historical RECOVERY-01 · Alpha.29 development
+
+Continue [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) from 18ad16bbdb7d75a42b124cbb8c8fe69ccb550d79. HOLD remains in force for RECOVERY-01 and integrated M1. Keep all 202 requirements, original specialist gates, approved native references, parity inventories and STR-14. No merge, release or advancement.
+
+Ask “Compare income within 45 minutes without combat” for a local preview. With an income objective active, try “Replan my income objective within 30 minutes ship 41 destination Trakath budget 5 million Cr”. Substitute your ship ID, system and spending ceiling. A preview can narrow existing conditions. Conflicting choices need a separate review. Add “and propose an objective” for a draft. Review the saved objective and any mission separately in Objectives. Check live prices, fuel and rebuy before accepting. Recorded cash flow does not establish future profit.
+
+In Fleet, review the proposed build before committing. Inspect “Progress, materials and access” for outstanding work and “Workshop route options” for navigation. Check stock, access and actual rolls in game. A route preview proves no purchase or installation. Use “Codex Price conflict” to inspect disputed prices or “Codex FSD Injection” for synthesis ingredients.
+
+## Historical RECOVERY-01 · Alpha.28 development
+
+Continue [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) from [Alpha.27](https://github.com/Shadowgar/Praetorium/commit/db0bf7c31a3e01cac7b88a08b826417dcbbf6ad4). All 202 original requirements, approved native designs, acceptance gates and STR-14 remain in force. Recovery and integrated M1 remain open. No advancement, merge or public release.
+
+Ask “Compare income without combat within 90 minutes” to inspect local evidence. “Replan my income objective within 30 minutes” previews a tighter limit. Review a fitting offer in Fleet before committing. Find stations requires a separate search. “Codex Felicity Farseer” looks up the workshop. Check access and stock in game.
+
+## Historical RECOVERY-01 · Alpha.27 development
+
+Continue [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) from [Alpha.26](https://github.com/Shadowgar/Praetorium/commit/44ed6908eed4fdba059f4f5650436255780209e3). All 202 original requirements, design and functional inventories, qualification gates and STR-14 remain in force. Recovery and M1 are open. No merge, public release or advancement.
+
+Ask “Compare mining and trading by net credits per hour within 2 hours” to inspect recorded single-activity cash flow. Add “and propose a mission” to review an income objective before choosing a current mission separately. Check installed equipment in Fleet. Search local references with “Codex Python”. Accounts & Sync can inspect readable inactive partitions for the verified commander. Local closure discards the selected held payload permanently after confirmation and leaves delivery unknown.
+
+## Historical RECOVERY-01 · Alpha.26 development
+
+This continues [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) from [f88358e](https://github.com/Shadowgar/Praetorium/commit/f88358e78cc260f9366b2329355724b62c0d9e29). Keep all 202 original requirements, approved native references and STR-14. Recovery and M1 remain open. No release, merge or advancement.
+
+## Historical RECOVERY-01 · Alpha.25 development · 27 December 2026
+
+Continue the existing assignment on [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) from [Alpha.24](https://github.com/Shadowgar/Praetorium/commit/5e98a9f5696e61a003249a37d8b002a0ee53bc1f). Preserve all 202 requirements and approved native designs. M1 integrated operation and both parity inventories remain open. STR-14 remains deferred. No authorization for advancement, merge or release. Earlier directions below are historical where superseded.
+
+## Historical RECOVERY-01 · Alpha.24 development
+
+The owner accepted AUDIT-RECOVERY-01 and its revised sequence on 26 December 2026. Authorization covers RECOVERY-01 only. Preserve all 202 original requirements, acceptance gates, approved native designs, scoped decisions and provider restrictions. M1 integrated operation and dual parity remain the first open gate. Preserve STR-14, live gameplay and hosted comparison as separate outstanding decisions or qualifications. No milestone advancement, subsequent assignment, release or merge is authorized. Earlier holds and next steps below are historical wherever they conflict with this decision.
+
+## Permanent governance · 26 December 2026
+
+The owner defines functionality, priorities, scope and design, and accepts the product. Independent oversight must translate all requirements into comprehensive assignments and verify the actual implementation. Codex implements only authorized work and supplies accurate, reproducible evidence. The owner is never responsible for discovering omissions. Acceptance cannot replace independent source verification.
+
+Retain all 202 requirements, their original criteria, platform obligations, approved designs, working components and native Rust/egui architecture. No silent narrowing, omission, deferral or reinterpretation. Require complete implementation before milestone advancement. Only an explicit owner decision identifying the exact exception, affected IDs, remaining work and return gate permits a departure. Keep qualification separately open until demonstrated or explicitly dispositioned. A build, tests, screenshots, documentation or a milestone title cannot alone establish functionality.
+
+For each requirement record the original source and gate, ordinary entry point, actual consuming path, current revision, gaps, dependencies, independent verdict and separate qualification evidence. Classify as verified complete, complete pending qualification, partial, missing or defective, legitimately externally blocked, or unresolved. Preserve unknowns. Consolidate related corrections at their common cause.
+
+Use one ordinary Windows build and one normal commander profile. Preserve settings, credentials, objectives and history. Never condition normal functionality on development phase, build version or review mode. Keep provider permission, privacy, explicit user authorization, preferences, identity, authentication, data integrity and resource controls.
+
+At every handoff reconcile local changes, remote heads, ordinary build and last owner decision. Record exact evidence, omissions, outstanding gates, exceptions and next authorized action in the same session. The single owner-governed execution plan controls assignments. Public summaries and archived instructions cannot start work. This direction overrides conflicting older sequencing and completion claims.
+
+Read [the current checkpoint](docs/CURRENT.md) before work. Older task authorizations below are historical. Preserve the applicable design and engineering standards.
+
+## Single-user development alpha (22 December 2026)
+
+Maintain one current ordinary Windows build and one normal commander profile. Update the application in place and preserve credentials, settings, objectives, history and commander data. Keep all implemented features available during ordinary gameplay under existing provider consent and resource controls. Do not maintain protected installations, isolated candidates or profiles, review-only launches or recurring profile manifests. Preserve historical evidence. This policy supersedes conflicting build and profile instructions below and in earlier records.
+
+## Current R12 direction — 16 December 2026
+
+Follow the [presentation freeze and recovery plan](docs/design/unified-command-workspace/dashboard-r12/RECOVERY.md). This takes precedence over earlier stage sequencing, resource holds and per-phase acceptance instructions for R12. Keep 01–05 scoped decisions. Phase 06 gameplay acceptance remains open. When assigned, complete 07–12 as one native Rust/egui presentation package with a consolidated visual review. Preserve both parity inventories for final acceptance. Keep PR #69 draft and all 181 requirements intact. Separate authorization follows for targeted architecture and gameplay repairs, then integrated owner acceptance before roadmap continuation. No release or merge.
+
+### Standing presentation rules
+
+Keep global navigation and header in the shared shell. Rendering may own local display state only. Keep new domain logic independent of egui. Use authoritative data and validated application actions. Never require a page visit to drive research or mission state. Separate mixed responsibilities incrementally during authorized functional work. Preserve existing functionality during visual work. Check mixed-file changes by function. Reuse focused evidence, summarize failures and avoid duplicate builds, broad retesting and repeated reports.
+
+## Historical governance — 14 December 2026 — Dual-parity recovery (owner authorized)
 
 The [Praetorium Dual-Parity Implementation Standard](docs/DUAL_PARITY_STANDARD.md) is binding for all approved UI assignments. R12 remains the exact approved visual/interaction target; preserve existing functionality independently. 100% of both applicable inventories must be verified, no unauthorized substitutions, no material unresolved deviations. Prior native R12 presentation at `7acc1b8bb0c6eb61736d51718ed369fdf63cd63e` (draft PR #69 checkpoint `938531d0a4a0082d4859c9f2f9c61627b27901b5`) is rejected for material visual/interaction nonconformance. Functional progress remains potentially reusable. Compilation, contained geometry and label-presence tests did not establish visual fidelity. No framework migration justified. Retain native Rust/egui.
 

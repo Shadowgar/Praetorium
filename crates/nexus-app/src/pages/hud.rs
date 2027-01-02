@@ -245,6 +245,17 @@ impl HudUi {
     }
 }
 
+/// Ordinary offline access keeps the existing preview, without entering
+/// calibration, downloads, file writes or any of the installation paths.
+pub fn offline_preview(ui: &mut Ui, st: &mut HudUi) {
+    if st.file.is_none() { st.load(); }
+    if let Err(error) = &st.current {
+        footnote(ui, &format!("Unable to read your HUD colours. Showing standard colours. {error}"));
+    }
+    footnote(ui, "Read-only preview · HUD and cockpit changes are unavailable in local-only mode.");
+    colours(ui, st, &mut Vec::new(), true);
+}
+
 /// Returns true when the saved themes or the game folder changed (settings to save).
 pub fn show(ui: &mut Ui, st: &mut HudUi, themes: &mut Vec<HudTheme>, game_dir: &mut Option<PathBuf>, playing: bool, game: super::cockpit::GameBuild, rt: &tokio::runtime::Handle) -> bool {
     if st.file.is_none() {
@@ -313,14 +324,21 @@ fn colours(ui: &mut Ui, st: &mut HudUi, themes: &mut Vec<HudTheme>, playing: boo
             limits_card(ui);
         },
         |ui| {
-            changed |= controls(ui, st, themes, playing, &edit);
+            if crate::launch::offline() {
+                card(ui, "Game configuration", |ui| {
+                    footnote(ui, "Local only · game files are read only.");
+                    if widgets::button(ui, "Reload").clicked() { st.load(); }
+                });
+            } else {
+                changed |= controls(ui, st, themes, playing, &edit, &view);
+            }
         },
     );
     st.view = view.get();
     changed
 }
 
-fn controls(ui: &mut Ui, st: &mut HudUi, themes: &mut Vec<HudTheme>, playing: bool, edit: &HudMatrix) -> bool {
+fn controls(ui: &mut Ui, st: &mut HudUi, themes: &mut Vec<HudTheme>, playing: bool, edit: &HudMatrix, view: &Cell<View>) -> bool {
     let mut changed = false;
     card(ui, "Game configuration", |ui| {
         match &st.current {
@@ -393,10 +411,25 @@ fn controls(ui: &mut Ui, st: &mut HudUi, themes: &mut Vec<HudTheme>, playing: bo
         let restart = if playing { "The game is running: it reads these colours only when it starts, so they appear after you quit to the desktop and start it again." } else { "The game reads these colours when it starts." };
         ui.add(egui::Label::new(RichText::new(restart).size(size::FOOTNOTE).color(pal::dim())).wrap());
         if let Some(Ok(f)) = &st.file
-            && f.backup_path().exists() {
-                let b = f.backup_path().display().to_string();
-                ui.add(egui::Label::new(RichText::new("Your file as it was before Praetorium first changed it is kept next to it.").size(size::FOOTNOTE).color(pal::dim())).wrap()).on_hover_text(b);
+            && f.backup_path().exists()
+        {
+            let path = f.backup_path();
+            ui.add(egui::Label::new(RichText::new(format!("Original backup · {}", path.display()))
+                .size(size::FOOTNOTE).color(pal::dim())).wrap());
+            footnote(ui, "Preview only the original HUD colours. Apply to save them and keep your other graphics settings.");
+            if ui.add_enabled(can_save && !unsaved, egui::Button::new("Preview backup colours"))
+                .on_disabled_hover_text("Resolve file errors or finish your current edits first.").clicked()
+            {
+                match f.backup_colours() {
+                    Ok(matrix) => {
+                        st.start_from(matrix);
+                        view.set(View::Yours);
+                        st.status = matrix.approx_eq(edit).then(|| (true, "The saved colours already match the backup.".into()));
+                    }
+                    Err(error) => st.status = Some((false, format!("Cannot preview backup colours. {error}"))),
+                }
             }
+        }
         ui.add_space(8.0);
         protect_controls(ui, st);
     });
@@ -996,4 +1029,41 @@ fn design06_preview_xml_and_disposable_override() {
     st.start_from(HudMatrix::IDENTITY);
     st.apply();
     assert!(OverrideFile::load(&dir).unwrap().matrix().unwrap().is_none());
+}
+
+#[test]
+fn hud_backup_preview_keeps_other_settings_and_requires_apply() {
+    let dir = std::env::temp_dir().join(format!("hud-preview-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join(nexus_hud::override_file::FILE_NAME);
+    let original = presets::ALL.iter().find(|p| p.name == "Empire blue").unwrap().matrix;
+    let xml = nexus_hud::with_matrix(Some("<GraphicsConfig><Other>old</Other></GraphicsConfig>"), Some(&original)).unwrap();
+    std::fs::write(&path, &xml).unwrap();
+    let mut file = OverrideFile::load(&dir).unwrap();
+    let backup = file.backup_path();
+    assert!(file.backup_colours().is_err());
+    let latest = "<GraphicsConfig><Other>new</Other></GraphicsConfig>";
+    file.write(latest.into()).unwrap();
+    let mut st = HudUi { file: Some(Ok(file)), current: Ok(None), hook: Some(Status::None),
+        view: View::Standard, ..Default::default() };
+    let mut screen = crate::interaction::Screen::new(480., 3200.);
+    let mut themes = vec![];
+    let mut draw = |ui: &mut Ui| { colours(ui, &mut st, &mut themes, false); };
+    screen.settle(&mut draw);
+    screen.click("Preview backup colours", &mut draw);
+    assert!(st.edit().approx_eq(&original) && matches!(st.view, View::Yours));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), latest);
+    st.apply();
+    assert!(std::fs::read_to_string(&path).unwrap().contains("<Other>new</Other>"));
+    assert!(OverrideFile::load(&dir).unwrap().matrix().unwrap().unwrap().approx_eq(&original));
+    assert_eq!(std::fs::read_to_string(&backup).unwrap(), xml);
+    std::fs::write(&backup, "<broken>").unwrap();
+    let mut draw = |ui: &mut Ui| { colours(ui, &mut st, &mut themes, false); };
+    screen.settle(&mut draw);
+    screen.click("Preview backup colours", &mut draw);
+    assert!(matches!(st.status, Some((false, _))) && st.edit().approx_eq(&original));
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_file(backup).unwrap();
+    std::fs::remove_dir(dir).unwrap();
 }

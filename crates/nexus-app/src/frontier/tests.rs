@@ -145,11 +145,29 @@ fn directory_market_shipyard_and_carrier_only_decode_known_fields() {
         panic!("wrong response type")
     };
     assert_eq!((yard.ship_count(), yard.module_count()), (Some(1), Some(1)));
+    for (raw,counts) in [
+        (r#"{"id":55,"ships":{"shipyard_list":[{"name":"Cobra"}]},"modules":[null]}"#, (Some(1),None)),
+        (r#"{"id":55,"ships":false,"modules":[{"name":"Module"}]}"#, (None,Some(1))),
+        (r#"{"id":55,"modules":[]}"#, (None,Some(0))),
+    ] {
+        let Payload::Shipyard(yard) = Payload::parse(Endpoint::Shipyard,raw.as_bytes(),&scope).unwrap() else {panic!()};
+        assert_eq!((yard.ship_count(),yard.module_count()),counts);
+    }
     let carrier = Payload::parse(Endpoint::Carrier,
         br#"{"name":{"callsign":"ABC-123","vanityName":"discarded"},"currentStarSystem":"Sol","fuel":423,"balance":null}"#, &scope).unwrap();
     let Payload::Carrier(carrier) = carrier else {
         panic!("wrong response type")
     };
+    for empty in ["", "  ", "null", "[]", "{}", r#"{"name":{"callsign":""}}"#] {
+        assert!(matches!(Payload::parse(Endpoint::Carrier,empty.as_bytes(),&scope),Err(Error::Incomplete)));
+    }
+    assert!(matches!(Payload::parse(Endpoint::Carrier,b"not JSON",&scope),Err(Error::Malformed)));
+    let Payload::Carrier(numeric) = Payload::parse(Endpoint::Carrier,
+        br#"{"name":{"callsign":"ABC-123"},"balance":"234","fuel":"0"}"#, &scope).unwrap() else { panic!() };
+    assert_eq!((numeric.balance, numeric.fuel), (Some(234), Some(0)));
+    for bad in [r#"{"name":{"callsign":"ABC-123"},"fuel":"-1"}"#, r#"{"balance":"18446744073709551616"}"#, "[1]"] {
+        assert!(matches!(Payload::parse(Endpoint::Carrier,bad.as_bytes(),&scope),Err(Error::Malformed)));
+    }
     assert_eq!(carrier.callsign(), Some("ABC-123"));
     assert_eq!((carrier.fuel, carrier.balance), (Some(423), None));
 }
@@ -173,6 +191,13 @@ fn scoped_snapshot_evidence_preserves_local_observations_and_ignores_older_downl
         response(endpoint, conflict, &scope, now).assess(endpoint, local, now),
         Evidence::Conflict
     );
+    let mut repeated = commander_at(Timestamp(now.0 - 100));
+    local_event(&mut repeated, now, "LoadGame",
+        r#"{"Commander":"Test Pilot","FID":"F42","Credits":1200,"Ship":"sidewinder","ShipID":1}"#, false);
+    let refreshed = repeated.active().unwrap();
+    assert_eq!(refreshed.history.credit_samples.len(),1);
+    assert_eq!(response(endpoint, conflict, &scope, Timestamp(now.0 - 15)).assess(endpoint, refreshed, now), Evidence::Stale);
+    assert_eq!(response(endpoint, conflict, &scope, now).assess(endpoint, refreshed, now), Evidence::Conflict);
     let mut cache = Reading::default();
     cache.set(Ok(agreed));
     let mut old = response(endpoint, conflict, &scope, Timestamp(now.0 - 60));
@@ -181,9 +206,53 @@ fn scoped_snapshot_evidence_preserves_local_observations_and_ignores_older_downl
     assert_eq!(cache.observation.as_ref().unwrap().source_time, Some(now));
     assert_eq!(cache.issue, Some(Error::Incomplete));
     assert_eq!(local.cmdr.credits, 1200);
+    for issue in [Error::Permissions, Error::Unavailable, Error::Unsupported, Error::Malformed, Error::Network] {
+        cache.set(Err(issue));
+        assert_eq!(cache.observation.as_ref().unwrap().source_time, Some(now));
+        assert_eq!(cache.issue, Some(issue));
+    }
     cache.set(Err(Error::NoData));
     assert!(cache.observation.is_none());
     assert!(cache.last_success.is_some());
+}
+
+#[test]
+fn inbound_frontier_name_never_replaces_the_journal_address() {
+    let now = Timestamp::now();
+    let mut model = commander_at(now);
+    local_event(
+        &mut model,
+        now,
+        "Location",
+        r#"{"StarSystem":"Alpha","SystemAddress":100}"#,
+        true,
+    );
+    let scope = scope(&model);
+    let profile = response(
+        Endpoint::Profile,
+        r#"{"commander":{"name":"Test Pilot"},"lastSystem":{"id":100,"name":"Alpha B"}}"#,
+        &scope,
+        now,
+    );
+    let mut cache = Cache {
+        scope: Some(scope),
+        active_until: Some(Instant::now() + Duration::from_secs(60)),
+        ..Cache::default()
+    };
+    cache
+        .snapshots
+        .entry(Endpoint::Profile)
+        .or_default()
+        .set(Ok(profile));
+    assert!(
+        cache
+            .system_check(&model)
+            .unwrap()
+            .contains("name conflict")
+    );
+    assert_eq!(model.active().unwrap().location.system, "Alpha");
+    model.set_source_generation(3);
+    assert!(cache.system_check(&model).is_none());
 }
 
 #[test]
@@ -387,6 +456,11 @@ async fn code_exchange_refresh_rotation_and_http_errors_use_scoped_mock_transpor
         MockResponse { headers: "Last-Modified: Wed, 21 Oct 2015 07:28:00 GMT\r\n",
             ..reply("GET /profile ", "Bearer fixture-b", 200, r#"{"commander":{"name":"Test Pilot"}}"#) },
         reply("GET /fleetcarrier ", "Bearer fixture-b", 204, ""),
+        reply("GET /fleetcarrier ", "Bearer fixture-b", 405, ""),
+        reply("GET /fleetcarrier ", "Bearer fixture-b", 200, "null"),
+        reply("GET /fleetcarrier ", "Bearer fixture-b", 200, "<html>"),
+        reply("GET /fleetcarrier ", "Bearer fixture-b", 401, ""),
+        reply("GET /shipyard ", "Bearer fixture-b", 504, "timeout"),
         reply("GET /shipyard ", "Bearer fixture-b", 404, ""),
         reply("GET /market ", "Bearer fixture-b", 403, ""),
         MockResponse { headers: "Retry-After: 125\r\n", ..reply("GET / ", "Bearer fixture-b", 429, "ignore this") },
@@ -413,6 +487,11 @@ async fn code_exchange_refresh_rotation_and_http_errors_use_scoped_mock_transpor
     );
     for (endpoint, issue) in [
         (Endpoint::Carrier, Error::NoData),
+        (Endpoint::Carrier, Error::Unsupported),
+        (Endpoint::Carrier, Error::Incomplete),
+        (Endpoint::Carrier, Error::Malformed),
+        (Endpoint::Carrier, Error::RefreshRequired),
+        (Endpoint::Shipyard, Error::GatewayTimeout),
         (Endpoint::Shipyard, Error::Unavailable),
         (Endpoint::Market, Error::Permissions),
         (Endpoint::Directory, Error::Backoff(125)),
@@ -427,6 +506,46 @@ async fn code_exchange_refresh_rotation_and_http_errors_use_scoped_mock_transpor
         .await
         .unwrap()
         .unwrap();
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn renewal_inside_margin_keeps_rotation_without_exposing_session() {
+    let (api, server) = mock(vec![
+        reply("POST /token ", "refresh_token=fixture-saved", 200,
+            r#"{"access_token":"short","refresh_token":"rotated","expires_in":20,"token_type":"bearer"}"#),
+        reply("GET /decode ", "Bearer short", 200, r#"{"usr":{"customer_id":42}}"#),
+    ]).await;
+    let dir = credential_fixture();
+    let model = commander_at(Timestamp::now());
+    let scope = scope(&model);
+    let store = Store::new(&dir, &scope);
+    store.save(&scope, "fixture-saved").unwrap();
+    let ctx = egui::Context::default();
+    let path = Path::new("test-journals");
+    let mut frontier = Frontier::new(dir, true);
+    frontier.api = Some(api);
+    drive(&mut frontier, &model, path, &ctx).await;
+    frontier.refresh(Some(Endpoint::Carrier), &ctx, &tokio::runtime::Handle::current());
+    drive(&mut frontier, &model, path, &ctx).await;
+    assert_eq!(frontier.auth_issue, Some(Error::RefreshRequired));
+    assert!(frontier.session.is_none() && frontier.cache.read().active_until.is_none());
+    assert!(frontier.limits.auth.unwrap().saturating_duration_since(Instant::now()).as_secs() >= 55);
+    assert!(matches!(store.load(&scope), Ok(Stored::Refresh(v)) if v.as_str() == "rotated"));
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn classify_refresh_refusals_without_using_response_text() {
+    let (api, server) = mock(vec![
+        reply("POST /token ", "grant_type=refresh_token", 401, r#"{"error":"invalid_client"}"#),
+        reply("POST /token ", "grant_type=refresh_token", 400, r#"{"error":"temporarily_unavailable"}"#),
+        reply("POST /token ", "grant_type=refresh_token", 400, r#"{"error":"invalid_scope"}"#),
+    ]).await;
+    for expected in [Error::AuthorizationRejected, Error::Provider, Error::Permissions] {
+        assert_eq!(api.refresh("fixture").await.err(), Some(expected));
+    }
+    server.await.unwrap();
 }
 
 #[tokio::test]
@@ -679,6 +798,13 @@ async fn automatic_startup_restores_then_retrieves_and_persists_scoped_data() {
             frontier.cache.read().snapshots[&Endpoint::Carrier].issue,
             Some(Error::NoData)
         );
+        let mut docked = model.clone();
+        local_event(&mut docked, Timestamp::now(), "Docked",
+            r#"{"StarSystem":"Colonia","SystemAddress":12345,"StationName":"Jaques Station","MarketID":42}"#, false);
+        frontier.dock = Some(42);
+        frontier.cache.write().snapshots.entry(Endpoint::Market).or_default().set(Err(Error::NoData));
+        assert!(frontier.income_market(&docked, &ctx, &rt).unwrap().contains("unsuccessful"));
+        assert!(!frontier.busy());
         frontier.session.as_mut().unwrap().expires = Instant::now();
         frontier.limits.auth = None;
         loop {
@@ -721,4 +847,123 @@ fn repeated_authentication_failures_back_off_and_cap_retry_delay() {
         .saturating_duration_since(Instant::now());
     assert!(delay > Duration::from_secs(299) && delay <= Duration::from_secs(300));
     assert!(matches!(frontier.auth_issue, Some(Error::Network)));
+}
+
+/// Explicit local qualification only. Never open the credential or start the sync service.
+#[cfg(windows)]
+#[test]
+#[ignore = "requires owner-authorized snapshot and journal directories"]
+fn qualify_recorded_frontier_snapshot() {
+    use std::io::BufRead;
+    let dir = PathBuf::from(std::env::var_os("PRAETORIUM_CHECK_SNAPSHOTS").unwrap());
+    let source = PathBuf::from(std::env::var_os("PRAETORIUM_CHECK_JOURNAL").unwrap());
+    let mut model = Model::default();
+    model.set_source_generation(1);
+    let source = source.canonicalize().unwrap();
+    let files = nexus_journal::list_journal_files(&source).unwrap();
+    let last = files.last().unwrap().started;
+    for file in files.iter().filter(|f| f.started == last) {
+        let reader = std::io::BufReader::new(std::fs::File::open(&file.path).unwrap());
+        for line in reader.lines().map_while(Result::ok) {
+            let Some((at, event)) = nexus_journal::raw::scan_line(&line) else {
+                continue;
+            };
+            if matches!(
+                event,
+                "Fileheader" | "Commander" | "LoadGame" | "FSDJump" | "Location" | "CarrierJump"
+            ) {
+                local_event(&mut model, at, event, &line, false);
+            }
+        }
+    }
+    let scope = Scope::capture(&model, &source).expect("verified journal identity");
+    let snapshots = Store::new(&dir, &scope).read_snapshots(&scope).unwrap();
+    let profile = snapshots
+        .get(&Endpoint::Profile)
+        .and_then(|r| r.observation.as_ref())
+        .expect("recorded profile");
+    let Payload::Profile(p) = &profile.payload else {
+        panic!("wrong endpoint")
+    };
+    assert!(p.commander_name().eq_ignore_ascii_case(&scope.commander));
+    let now = Timestamp::now();
+    println!(
+        "bound=true endpoints={} age_seconds={} source_time={} last_system={} assessment={:?}",
+        snapshots.len(),
+        now.secs_since(profile.received),
+        profile.source_time.is_some(),
+        p.system_name().is_some(),
+        profile.assess(Endpoint::Profile, model.active().unwrap(), now)
+    );
+    let cache = Cache {
+        scope: Some(scope),
+        snapshots,
+        active_until: None,
+    };
+    assert!(cache.system_check(&model).is_none() && cache.local_commander(&model).is_none());
+}
+
+#[test]
+fn outage_undated_frontier_reply_cannot_retimestamp_an_observation() {
+    let now = Timestamp::now();
+    let model = commander_at(now);
+    let scope = scope(&model);
+    let profile = response(
+        Endpoint::Profile,
+        r#"{"commander":{"name":"Test Pilot"}}"#,
+        &scope,
+        now,
+    );
+    let mut reading = Reading::default();
+    reading.set(Ok(profile.clone()));
+    reading.set(Err(Error::Network));
+    assert_eq!(reading.observation.as_ref().unwrap().source_time, Some(now));
+    let mut late = profile.clone();
+    late.received = Timestamp(now.0 + 5);
+    late.source_time = None;
+    reading.set(Ok(late));
+    assert_eq!(reading.issue, Some(Error::Incomplete));
+    assert_eq!(reading.last_success, Some(now));
+    reading.set(Ok(profile));
+    assert!(reading.issue.is_none());
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor="multi_thread", worker_threads=2)]
+async fn upgrade_close_drains_rotation_and_client_refusal_does_not_revoke() {
+    let (api, server) = mock(vec![
+        reply("POST /token ", "refresh_token=fixture-before", 200,
+            r#"{"access_token":"fixture-a","refresh_token":"fixture-after","expires_in":3600,"token_type":"bearer"}"#),
+        reply("POST /token ", "refresh_token=fixture-after", 401, "proxy error"),
+        reply("POST /token ", "refresh_token=fixture-after", 400, r#"{"error":"invalid_grant"}"#),
+    ]).await;
+    let dir=credential_fixture();
+    let model=commander_at(Timestamp::now());
+    let scope=scope(&model);
+    let store=Store::new(&dir,&scope);
+    store.save(&scope,"fixture-before").unwrap();
+    let ctx=egui::Context::default();
+    let rt=tokio::runtime::Handle::current();
+    let path=Path::new("test-journals");
+    let mut first=Frontier::new(dir.clone(),true);
+    first.api=Some(api.clone());
+    drive(&mut first,&model,path,&ctx).await;
+    first.refresh(None,&ctx,&rt);
+    first.finish_refresh();
+    drop(first);
+    assert!(matches!(store.load(&scope),Ok(Stored::Refresh(v)) if v.as_str()=="fixture-after"));
+    let mut next=Frontier::new(dir,true);
+    next.api=Some(api);
+    drive(&mut next,&model,path,&ctx).await;
+    next.refresh(None,&ctx,&rt);
+    drive(&mut next,&model,path,&ctx).await;
+    assert_eq!(next.auth_issue,Some(Error::RenewalUnauthorized));
+    assert!(next.limits.auth.unwrap().saturating_duration_since(Instant::now()).as_secs() >= 55);
+    next.limits.auth = None;
+    next.refresh(None,&ctx,&rt);
+    drive(&mut next,&model,path,&ctx).await;
+    assert_eq!(next.auth_issue,Some(Error::AuthorizationExpired));
+    assert!(next.session.is_none() && next.cache.read().active_until.is_none());
+    assert!(matches!(store.load(&scope),Ok(Stored::Refresh(v)) if v.as_str()=="fixture-after"));
+    server.await.unwrap();
 }

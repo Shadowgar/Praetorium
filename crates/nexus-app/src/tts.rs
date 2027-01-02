@@ -12,8 +12,22 @@ use std::sync::Arc;
 #[cfg(windows)]
 mod sapi;
 
-pub enum TtsCmd {
-    Say(String),
+// A queued alert must still belong to the current source and meet the current
+// priority threshold at playback. An explicit voice check has no alert token.
+struct Line {
+    text: String,
+    token: Option<std::sync::Weak<()>>,
+    ship: Option<std::sync::Weak<()>>,
+}
+
+impl Line {
+    fn current(&self) -> bool {
+        self.token.iter().chain(&self.ship).all(|token| token.upgrade().is_some())
+    }
+}
+
+enum TtsCmd {
+    Say(Line),
     Rate(f32),
     Volume(f32),
     /// Windows: speak through this engine.
@@ -73,8 +87,9 @@ pub enum VoiceStatus {
     Failed(&'static str, String),
 }
 
-#[derive(Clone)]
 pub struct Speaker {
+    alerts: [Arc<()>; 4],
+    ship: Arc<()>,
     tx: Sender<TtsCmd>,
     status: Arc<Mutex<VoiceStatus>>,
     /// The voices of the engine in use (Windows; empty elsewhere and until the engine has started).
@@ -89,11 +104,28 @@ impl Speaker {
         let st = status.clone();
         let vs = voices.clone();
         let _ = std::thread::Builder::new().name("nexus-tts".into()).spawn(move || run(rx, st, vs));
-        Speaker { tx, status, voices }
+        Speaker { tx, status, voices, ship: Arc::new(()), alerts: Default::default() }
     }
 
     pub fn say(&self, text: impl Into<String>) {
-        let _ = self.tx.send(TtsCmd::Say(text.into()));
+        let _ = self.tx.send(TtsCmd::Say(Line { text: text.into(), token: None, ship: None }));
+    }
+
+    pub fn alert(&self, priority: u8, ship_specific: bool, text: String) {
+        if let Some(token) = self.alerts.get(usize::from(priority)) {
+            let ship = ship_specific.then(|| Arc::downgrade(&self.ship));
+            let _ = self.tx.send(TtsCmd::Say(Line { text, token: Some(Arc::downgrade(token)), ship }));
+        }
+    }
+
+    pub fn retire_ship(&mut self) { self.ship = Arc::new(()); }
+
+    pub fn retire_below(&mut self, priority: u8) {
+        for token in self.alerts.iter_mut().take(usize::from(priority)) {
+            if Arc::weak_count(token) != 0 {
+                *token = Arc::new(());
+            }
+        }
     }
 
     pub fn set_rate(&self, rate: f32) {
@@ -245,7 +277,7 @@ fn run(rx: Receiver<TtsCmd>, status: Arc<Mutex<VoiceStatus>>, voices: Arc<Mutex<
     // Started by the first engine choice or line to speak. One that can't start says why on every line.
     let mut engine: Option<Result<Engine, String>> = None;
     // Lines waiting while SAPI speaks one, and a voice chosen meanwhile, which takes over from the next line.
-    let mut lines: VecDeque<String> = VecDeque::new();
+    let mut lines: VecDeque<Line> = VecDeque::new();
     let mut voice_due = false;
     let open = |kind: EngineKind, voice: &str, rate: f32, volume: f32| {
         let mut engine = Engine::open(kind).inspect_err(|e| tracing::warn!("text-to-speech ({}) unavailable: {e}", kind.label()));
@@ -274,7 +306,8 @@ fn run(rx: Receiver<TtsCmd>, status: Arc<Mutex<VoiceStatus>>, voices: Arc<Mutex<
                 }
                 Err(TryRecvError::Disconnected) => break,
             }
-        } else if let Some(text) = lines.pop_front() {
+        } else if let Some(line) = lines.pop_front() {
+            if !line.current() { continue; }
             if engine.is_none() {
                 engine = Some(open(kind, &voice, rate, volume));
                 voice_due = false;
@@ -284,7 +317,8 @@ fn run(rx: Receiver<TtsCmd>, status: Arc<Mutex<VoiceStatus>>, voices: Arc<Mutex<
                     if std::mem::take(&mut voice_due) {
                         e.set_voice(&voice);
                     }
-                    match e.speak(&text) {
+                    if !line.current() { continue; }
+                    match e.speak(&line.text) {
                         // SAPI says how the line went once it has ended (above); Windows speech queues it.
                         Ok(()) if e.speaking() => {}
                         result => *status.lock() = spoken(kind, result),
@@ -301,7 +335,7 @@ fn run(rx: Receiver<TtsCmd>, status: Arc<Mutex<VoiceStatus>>, voices: Arc<Mutex<
             }
         };
         match cmd {
-            TtsCmd::Say(text) => lines.push_back(text),
+            TtsCmd::Say(line) => lines.push_back(line),
             TtsCmd::Engine(k) if k != kind || engine.is_none() => {
                 kind = k;
                 // One engine at a time: the old one goes (stopping a line it speaks) before the new one starts.
@@ -380,12 +414,13 @@ fn run(rx: Receiver<TtsCmd>, status: Arc<Mutex<VoiceStatus>>, _voices: Arc<Mutex
     let (mut rate, mut volume) = (1.0, 1.0);
     while let Ok(cmd) = rx.recv() {
         match cmd {
-            TtsCmd::Say(text) => {
+            TtsCmd::Say(line) => {
+                if !line.current() { continue; }
                 let Some(program) = program else {
                     *status.lock() = VoiceStatus::Missing;
                     continue;
                 };
-                *status.lock() = match speak(program, &text, rate, volume) {
+                *status.lock() = match speak(program, &line.text, rate, volume) {
                     Ok(()) => VoiceStatus::Spoke(program),
                     Err(e) => {
                         tracing::warn!("text-to-speech ({program}) failed: {e}");
@@ -586,4 +621,33 @@ mod tests {
         assert!(e.starts_with("it ended with"), "{e}");
         assert!(speak("no-such-speech-program", "test", 1.0, 1.0).is_err());
     }
+}
+
+#[test]
+fn queued_alerts_follow_priority_and_source_without_discarding_manual_voice_checks() {
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let mut speaker = Speaker { tx, ship: Arc::new(()), alerts: Default::default(), status: Arc::new(Mutex::new(VoiceStatus::Untried)),
+        voices: Arc::new(Mutex::new(Vec::new())) };
+    let queued = || match rx.try_recv().unwrap() {
+        TtsCmd::Say(line) => line,
+        _ => panic!("expected speech"),
+    };
+    speaker.alert(1, true, "Previous route".into());
+    speaker.alert(3, true, "Previous ship".into());
+    speaker.alert(3, false, "Previous warning".into());
+    speaker.say("Voice check");
+    let low = queued();
+    speaker.retire_below(2);
+    assert!(!low.current());
+    let old_ship = queued();
+    assert!(old_ship.current());
+    speaker.retire_ship();
+    assert!(!old_ship.current());
+    let high = queued();
+    assert!(high.current());
+    speaker.retire_below(u8::MAX);
+    assert!(!high.current());
+    assert!(queued().current());
+    speaker.alert(3, true, "New warning".into());
+    assert!(queued().current());
 }

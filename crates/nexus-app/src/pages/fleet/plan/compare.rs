@@ -16,6 +16,8 @@ pub struct CompareWith {
     pub plan: Plan,
     /// Where it came from, to read it again when that changes (a saved build saved over).
     pub pick: Option<Pick>,
+    /// Exact recorded loadout and displayed ship name at selection.
+    pub ship_reference: Option<(String, String)>,
 }
 
 /// A build to pick: the commander's ship the plan is for, as it is; a hull as a shipyard sells it (its symbol); a

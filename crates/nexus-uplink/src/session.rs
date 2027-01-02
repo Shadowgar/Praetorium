@@ -73,12 +73,24 @@ impl Session {
         Self::default()
     }
 
+    fn clear_position(&mut self) {
+        self.location = Tracked::Cleared;
+        self.journal_body = None;
+        self.status = None;
+    }
+
     /// Updates the session from one journal event (call for every live event, in order).
     pub fn apply(&mut self, name: &str, ev: &Obj) {
         if let Some(m) = get_bool(ev, "Multicrew") {
             self.multicrew_flag = m;
         }
         match name {
+            "StartJump" if get_str(ev, "JumpType") == Some("Hyperspace") => self.clear_position(),
+            "Shutdown" | "Died" => self.clear_position(),
+            "Docked" if self.location.known().is_some_and(|loc| {
+                get_u64(ev, "SystemAddress").is_some_and(|a| a != loc.system_address)
+                    || get_nonempty(ev, "StarSystem").is_some_and(|n| !n.eq_ignore_ascii_case(&loc.system_name))
+            }) => self.clear_position(),
             "Fileheader" => {
                 let gv = get_str(ev, "gameversion").unwrap_or_default().to_string();
                 let build = get_str(ev, "build").unwrap_or_default().to_string();
@@ -88,7 +100,7 @@ impl Session {
                     self.cmdr = Tracked::Cleared;
                     self.fid = Tracked::Cleared;
                     self.flags = Tracked::Cleared;
-                    self.location = Tracked::Cleared;
+                    self.clear_position();
                     self.joined_crew = false;
                     self.multicrew_flag = false;
                     self.game_mode = None;
@@ -97,6 +109,12 @@ impl Session {
                 }
             }
             "Commander" | "NewCommander" => {
+                if get_nonempty(ev, "FID") != self.fid.known().map(String::as_str)
+                    || get_nonempty(ev, "Name") != self.cmdr.known().map(String::as_str)
+                {
+                    self.clear_position();
+                    self.flags = Tracked::Cleared;
+                }
                 if let Some(n) = get_nonempty(ev, "Name") {
                     self.cmdr = Tracked::Known(n.to_string());
                 }
@@ -116,13 +134,14 @@ impl Session {
                     let build = get_str(ev, "build").unwrap_or_default().to_string();
                     self.version = Tracked::Known((gv.to_string(), build));
                 }
-                self.location = Tracked::Cleared;
+                self.clear_position();
                 self.joined_crew = false;
                 self.multicrew_flag = get_bool(ev, "Multicrew").unwrap_or(false);
                 self.cqc = get_str(ev, "GameMode").is_some_and(|m| m.eq_ignore_ascii_case("CQC"));
                 self.journal_body = None;
             }
             "Location" | "FSDJump" | "CarrierJump" => {
+                self.status = None;
                 let sys = get_nonempty(ev, "StarSystem");
                 self.cqc = sys.is_some_and(|s| s == "ProvingGround" || s == "CQC");
                 self.location = match (sys, get_u64(ev, "SystemAddress"), get_star_pos(ev, "StarPos")) {
@@ -141,13 +160,13 @@ impl Session {
                 };
             }
             "JoinACrew" => {
-                self.location = Tracked::Cleared;
+                self.clear_position();
                 let captain = get_str(ev, "Captain").unwrap_or_default();
                 let me = self.cmdr.known().map(String::as_str).unwrap_or_default();
                 self.joined_crew = !captain.eq_ignore_ascii_case(me);
             }
             "QuitACrew" => {
-                self.location = Tracked::Cleared;
+                self.clear_position();
                 self.joined_crew = false;
                 self.multicrew_flag = false;
             }
@@ -289,6 +308,26 @@ mod tests {
         let o = parse_object(line).unwrap();
         let name = get_str(&o, "event").unwrap().to_string();
         s.apply(&name, &o);
+    }
+
+    #[test]
+    fn travel_and_owner_boundaries_retire_body_and_system_evidence() {
+        for boundary in [
+            r#"{"event":"StartJump","JumpType":"Hyperspace"}"#,
+            r#"{"event":"Commander","FID":"F2","Name":"Second"}"#,
+            r#"{"event":"LoadGame","FID":"F1","Commander":"First"}"#,
+            r#"{"event":"Docked","StarSystem":"Elsewhere","SystemAddress":22}"#,
+            r#"{"event":"Shutdown"}"#,
+        ] {
+            let mut s = Session::new();
+            apply(&mut s, r#"{"event":"Commander","FID":"F1","Name":"First"}"#);
+            apply(&mut s, r#"{"event":"Location","StarSystem":"Sol","SystemAddress":17,"StarPos":[0,0,0],"BodyType":"Planet","Body":"Earth","BodyID":3}"#);
+            s.status = Some(StatusSnapshot::default());
+            let ctx = UploadContext::default();
+            assert!(s.location(&ctx).is_some() && s.journal_body().is_some());
+            apply(&mut s, boundary);
+            assert!(s.location(&ctx).is_none() && s.journal_body().is_none() && s.status().is_none(), "{boundary}");
+        }
     }
 
     #[test]

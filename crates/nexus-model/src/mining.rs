@@ -42,6 +42,9 @@ pub struct ProspectResult {
 
 #[derive(Debug, Clone, Default)]
 pub struct MiningSession {
+    pub ship_id: Option<u64>,
+    pub surface: bool,
+    pub by_symbol: BTreeMap<String, u32>,
     pub start: Timestamp,
     pub last_activity: Timestamp,
     pub system: String,
@@ -242,6 +245,67 @@ pub struct Mining {
 }
 
 impl Mining {
+    pub fn scope_session(
+        &mut self,
+        ship_id: Option<u64>,
+        surface: bool,
+        system: &str,
+        body: Option<&str>,
+        ts: Timestamp,
+    ) {
+        if self.session.as_ref().is_some_and(|s| {
+            s.ship_id != ship_id
+                || s.surface != surface
+                || s.system != system
+                || s.body.as_deref() != body
+                || ts < s.last_activity
+        }) {
+            self.end_session();
+        }
+        let s = self.session_mut(ts, system, body);
+        s.ship_id = ship_id;
+        s.surface = surface;
+    }
+
+    /// Observed time per tonne, including prospecting. Avoid borrowing another
+    /// ship's yield, surface output, core cracking or a different ring's run.
+    pub fn ring_minutes(
+        &self,
+        ship: u64,
+        system: &str,
+        ring: &str,
+        symbol: &str,
+    ) -> Option<([u64; 2], usize)> {
+        let mut bounds = [u64::MAX, 0];
+        let mut count = 0;
+        for s in self
+            .history
+            .iter()
+            .rev()
+            .filter(|s| {
+                s.ship_id == Some(ship)
+                    && !s.surface
+                    && s.cracked == 0
+                    && s.prospected > 0
+                    && s.system.eq_ignore_ascii_case(system)
+                    && s.body
+                        .as_ref()
+                        .is_some_and(|b| b.eq_ignore_ascii_case(ring))
+            })
+            .take(12)
+        {
+            let seconds = u64::try_from(s.last_activity.0.checked_sub(s.start.0)?).ok()?;
+            let tonnes = u64::from(*s.by_symbol.get(symbol)?);
+            if seconds < 60 || tonnes == 0 {
+                return None;
+            }
+            bounds[0] = bounds[0].min((seconds / (60 * tonnes)).max(1));
+            bounds[1] = bounds[1].max(seconds.div_ceil(60 * tonnes));
+            count += 1;
+        }
+        (count >= 2).then_some((bounds, count))
+    }
+
     fn session_mut(&mut self, ts: Timestamp, system: &str, body: Option<&str>) -> &mut MiningSession {
         let s = self.session.get_or_insert_with(|| MiningSession {
             start: ts,
@@ -284,6 +348,8 @@ impl Mining {
 
     pub fn on_refined(&mut self, r: &ev::MiningRefined, ts: Timestamp, system: &str, body: Option<&str>) {
         let s = self.session_mut(ts, system, body);
+        let symbol = nexus_journal::companion::commodity_symbol(&r.kind);
+        *s.by_symbol.entry(symbol).or_default() += 1;
         *s.refined.entry(refined_name(r)).or_default() += 1;
     }
 
@@ -440,6 +506,28 @@ impl Mining {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ring_projections_keep_hull_method_and_failed_visits_separate() {
+        let mut m = Mining::default();
+        for (id, seconds) in [(7, 300), (8, 1800), (7, 600)] {
+            m.scope_session(Some(id), false, "Sol", Some("A Ring"), Timestamp(1));
+            let s = m.session.as_mut().unwrap();
+            s.prospected = 2;
+            s.by_symbol.insert("gold".into(), 2);
+            s.last_activity = Timestamp(seconds + 1);
+            m.end_session();
+        }
+        assert_eq!(
+            m.ring_minutes(7, "Sol", "A Ring", "gold"),
+            Some(([2, 5], 2))
+        );
+        assert_eq!(m.ring_minutes(8, "Sol", "A Ring", "gold"), None);
+        m.scope_session(Some(7), false, "Sol", Some("A Ring"), Timestamp(700));
+        m.session.as_mut().unwrap().prospected = 1;
+        m.scope_session(Some(8), false, "Sol", Some("A Ring"), Timestamp(900));
+        assert_eq!(m.ring_minutes(7, "Sol", "A Ring", "gold"), None);
+    }
 
     #[test]
     fn mining_location_number() {

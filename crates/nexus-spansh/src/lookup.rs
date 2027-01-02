@@ -121,6 +121,51 @@ impl Spansh {
         }
     }
 
+    /// Exact, unambiguous GET lookup. Never use the display DTO's zero defaults for navigation.
+    pub async fn exact_position(&self, name: &str) -> Result<Option<(u64, Option<[f64; 3]>)>> {
+        let reply: serde_json::Value = self
+            .get_json(
+                "systems/field_values/system_names",
+                &[("q", name.trim().to_owned())],
+                "system names",
+            )
+            .await?;
+        let rows = reply["min_max"].as_array().ok_or_else(|| Error::Decode {
+            url: self.url("systems/field_values/system_names"),
+            detail: "missing system points".into(),
+        })?;
+        let mut matches = rows.iter().filter(|v| {
+            v["name"]
+                .as_str()
+                .is_some_and(|n| n.eq_ignore_ascii_case(name))
+        });
+        let Some(v) = matches.next() else {
+            return Ok(None);
+        };
+        let Some(id) = v["id64"].as_u64().filter(|&id| id > 1) else {
+            return Ok(None);
+        };
+        if matches.next().is_some() {
+            return Err(Error::InvalidRequest("ambiguous system name".into()));
+        }
+        Ok(Some((id, axes(v))))
+    }
+
+    /// Keep absence of a coordinate distinct from a real zero in an inbound dump.
+    pub async fn checked_dump(&self, id64: u64) -> Result<(dump::System, Option<[f64; 3]>)> {
+        let path = format!("dump/{id64}");
+        let v: serde_json::Value = self.get_record(&path, &format!("system {id64}")).await?;
+        let pos = axes(&v["coords"]);
+        let system: dump::System = serde_json::from_value(v).map_err(|e| Error::Decode {
+            url: self.url(&path),
+            detail: e.to_string(),
+        })?;
+        if system.id64 != id64 || system.name.trim().is_empty() {
+            return Err(Error::InvalidRequest("conflicting dump identity".into()));
+        }
+        Ok((system, pos))
+    }
+
     /// `GET /api/body/{id64}`.
     pub async fn body(&self, id64: u64) -> Result<BodyRecord> {
         self.get_record(&format!("body/{id64}"), &format!("body {id64}"))
@@ -199,4 +244,8 @@ impl Spansh {
         )
         .await
     }
+}
+
+fn axes(v: &serde_json::Value) -> Option<[f64; 3]> {
+    Some([v["x"].as_f64()?, v["y"].as_f64()?, v["z"].as_f64()?])
 }

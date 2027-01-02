@@ -16,12 +16,17 @@ use saved::{Builds, SavedBuild};
 
 mod compare;
 mod hulls;
+mod expedition;
+mod combat;
 mod panels;
 mod saved;
 
 /// The planner's state.
 #[derive(Default)]
 pub struct PlanUi {
+    expedition: expedition::Aim,
+    combat: combat::Role,
+    review_combat: bool,
     plan: Option<Plan>,
     /// What the plan started from: Undo changes goes back to it, and a module picked back comes back as it was there.
     start: Option<Plan>,
@@ -30,6 +35,8 @@ pub struct PlanUi {
     base: Option<Plan>,
     /// That ship's id, kept with a saved build.
     ship: Option<u64>,
+    reference_loadout: Option<String>,
+    saved_ship_hint: Option<u64>,
     /// "your Kestrel Mk II", "a new Anaconda", "a pasted build".
     source: String,
     /// What the game reported for the commander's ship, to show beside the sums.
@@ -72,6 +79,76 @@ pub enum PlanOut {
 }
 
 impl PlanUi {
+    pub(super) fn retire_ship_context(&mut self) {
+        if self.ship.take().is_some() {
+            self.source = "a retained draft · ship comparison cleared".into();
+        }
+        self.reference_loadout = None;
+        self.saved_ship_hint = None;
+        self.base = None;
+        self.game = None;
+        self.target_with = None;
+        self.target.clear();
+        self.compare = None;
+        self.compare_text.clear();
+        self.deleting = None;
+        self.renaming = None;
+        self.save_name = None;
+        self.error = None;
+    }
+
+    fn reload_builds(&mut self) {
+        self.builds.reload();
+        self.saved_as = None;
+        self.renaming = None;
+        self.deleting = None;
+        self.rename_problem = None;
+        for (selection, text) in [
+            (&mut self.compare, &mut self.compare_text),
+            (&mut self.target_with, &mut self.target),
+        ] {
+            if matches!(selection.as_ref().and_then(|c| c.pick.as_ref()), Some(Pick::Saved(_))) {
+                *selection = None;
+                text.clear();
+            }
+        }
+    }
+
+    pub(super) fn review_combat(&mut self, gs: &GameState) {
+        if self.plan.is_none() && let Some(ship) = gs.fleet.current() {
+            self.start_from_ship(ship);
+        }
+        self.review_combat = true;
+    }
+
+    fn check_reference(&mut self, gs: &GameState) {
+        for (selection, text) in [
+            (&mut self.compare, &mut self.compare_text),
+            (&mut self.target_with, &mut self.target),
+        ] {
+            let Some(chosen) = selection.as_ref() else { continue };
+            let Some(Pick::Ship(id)) = &chosen.pick else { continue };
+            let valid = gs.fleet.ships.get(id).is_some_and(|ship| {
+                ship.ship_type.eq_ignore_ascii_case(&chosen.plan.hull)
+                    && chosen.ship_reference.as_ref().is_some_and(|(json, name)| {
+                        ship.loadout_json.as_ref() == Some(json) && ship.display_name() == *name
+                    })
+            });
+            if !valid {
+                *selection = None;
+                text.clear();
+            }
+        }
+        if let Some(id) = self.ship
+            && !gs.fleet.ships.get(&id).is_some_and(|s| {
+                self.reference_loadout.is_some() && s.loadout_json == self.reference_loadout
+                    && self.base.as_ref().is_some_and(|base| s.ship_type.eq_ignore_ascii_case(&base.hull))
+            })
+        {
+            self.retire_ship_context();
+        }
+    }
+
     /// Starts from one of the commander's ships: changes to it, with what's on it now to compare with. A ship without
     /// a recorded build says why on the start screen.
     pub fn start_from_ship(&mut self, s: &Ship) {
@@ -95,6 +172,8 @@ impl PlanUi {
         self.base = base.filter(|_| ship.is_some());
         let ship = ship.filter(|_| self.base.is_some());
         self.ship = ship.map(|s| s.id);
+        self.reference_loadout = ship.and_then(|s| s.loadout_json.clone());
+        self.saved_ship_hint = None;
         self.game = ship.map(|s| Reported { mass: s.unladen_mass, range: s.max_jump_range, value: s.hull_value + s.modules_value, rebuy: s.rebuy });
         self.source = match ship {
             Some(s) => format!("your {}", s.display_name()),
@@ -107,8 +186,7 @@ impl PlanUi {
         self.error = None;
     }
 
-    /// Opens a saved build: against the ship it was planned from while that ship's build is recorded, else against
-    /// the hull as a shipyard sells it.
+    /// The saved ShipID is local to a commander. Offer an explicit comparison on a matching hull.
     fn open_saved(&mut self, gs: &GameState, b: &SavedBuild) {
         let Some(plan) = b.to_plan() else {
             self.error = Some(format!("The saved build \u{201c}{}\u{201d} can't be read.", b.name));
@@ -119,8 +197,8 @@ impl PlanUi {
             return;
         }
         let ship = b.ship.and_then(|id| gs.fleet.ships.get(&id)).filter(|s| s.ship_type.eq_ignore_ascii_case(&plan.hull));
-        let base = ship.and_then(|s| plan_of(s).ok());
-        self.begin(plan, base, ship, Some(b.name.clone()));
+        self.begin(plan, None, None, Some(b.name.clone()));
+        self.saved_ship_hint = ship.map(|s| s.id);
     }
 
     /// For a screenshot run: the frame shift drive's list open, with Increased FSD Range to grade 5 and Mass Manager
@@ -201,7 +279,7 @@ impl PlanUi {
             return c.clone();
         }
         match &self.base {
-            Some(b) => CompareWith { label: format!("{} as it is", capitalise(&self.source)), short: "As it is".into(), plan: b.clone(), pick: Some(Pick::AsItIs) },
+            Some(b) => CompareWith { label: format!("{} as it is", capitalise(&self.source)), short: "As it is".into(), plan: b.clone(), ship_reference: None, pick: Some(Pick::AsItIs) },
             None => new_hull(hull, false),
         }
     }
@@ -211,7 +289,7 @@ impl PlanUi {
 /// shipyard sells it").
 fn new_hull(h: &Hull, target: bool) -> CompareWith {
     let (label, short) = if target { (format!("{}, as a shipyard sells it", h.name), h.name.clone()) } else { (format!("A new {}", h.name), "New hull".to_string()) };
-    CompareWith { label, short, plan: Plan::stock(h), pick: Some(Pick::NewHull(h.symbol.clone())) }
+    CompareWith { label, short, plan: Plan::stock(h), ship_reference: None, pick: Some(Pick::NewHull(h.symbol.clone())) }
 }
 
 fn capitalise(s: &str) -> String {
@@ -234,6 +312,9 @@ fn plan_of(s: &Ship) -> Result<Plan, String> {
     let json = s.loadout_json.as_deref().ok_or_else(|| format!("No recorded build for your {} yet: the game writes a ship's modules to its journal only while you fly it. Fly it once and it can be planned.", s.display_name()))?;
     let value: serde_json::Value = serde_json::from_str(json).map_err(|_| "This ship's recorded build can't be read.".to_string())?;
     let plan = Plan::from_loadout(&value).ok_or("This ship's recorded build can't be read.")?;
+    if !s.ship_type.eq_ignore_ascii_case(&plan.hull) {
+        return Err("The recorded build belongs to a different hull. Refresh Loadout before comparing.".into());
+    }
     if fitting::hull(&plan.hull).is_none() {
         return Err(format!("This version of Praetorium has no figures for the {} yet.", s.type_name));
     }
@@ -241,6 +322,7 @@ fn plan_of(s: &Ship) -> Result<Plan, String> {
 }
 
 pub fn show(ui: &mut Ui, gs: &GameState, st: &mut PlanUi) -> Option<PlanOut> {
+    st.check_reference(gs);
     let Some(plan) = st.plan.clone() else {
         egui::ScrollArea::vertical().id_salt("plan-start").auto_shrink([false, false]).show(ui, |ui| start(ui, gs, st));
         return None;
@@ -254,7 +336,35 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut PlanUi) -> Option<PlanOut> {
     let before = reference.as_ref().and_then(|r| fitting::figures_with(r, &st.setup));
     let mut out = None;
     egui::ScrollArea::vertical().id_salt("plan").auto_shrink([false, false]).show(ui, |ui| {
+        if let Some(ship) = st.saved_ship_hint.and_then(|id| gs.fleet.ships.get(&id))
+            && ship.ship_type.eq_ignore_ascii_case(&plan.hull)
+            && ship.loadout_json.is_some()
+        {
+            widgets::footnote(ui, "Saved ship IDs can repeat across commanders. Verify the ship before comparing.");
+            if widgets::button(ui, &format!("Compare with {} · Ship {}", ship.display_name(), ship.id)).clicked() {
+                match plan_of(ship) {
+                    Ok(base) => {
+                        let original = st.start.take();
+                        st.begin(plan.clone(), Some(base), Some(ship), st.saved_as.clone());
+                        st.start = original;
+                        ui.ctx().request_discard("Recalculate ship comparison");
+                        return;
+                    }
+                    Err(error) => st.error = Some(error),
+                }
+            }
+            if let Some(error) = &st.error { ui.colored_label(pal::warn(), error); }
+        }
         out = header(ui, gs, st, hull, &plan, &figures);
+        if st.plan.is_none() { return; }
+        expedition::show(ui, &plan, &figures, &mut st.expedition);
+        let requested = std::mem::take(&mut st.review_combat);
+        egui::CollapsingHeader::new("Combat loadout review").open(requested.then_some(true)).show(ui, |ui| {
+            let comparison = st.compare_with(hull);
+            let other = fitting::figures_with(&comparison.plan, &st.setup);
+            combat::show(ui, &mut st.combat, &figures, &comparison.label, other.as_ref());
+            if requested { ui.scroll_to_cursor(Some(egui::Align::Max)); }
+        });
         // A build saved over: what Compare and the weapons' target show of it is read again.
         if let Some(name) = st.just_saved.take() {
             let again = |c: &Option<CompareWith>| c.as_ref().and_then(|c| c.pick.clone()).filter(|p| matches!(p, Pick::Saved(n) if n.eq_ignore_ascii_case(&name)));
@@ -384,6 +494,10 @@ fn saved_card(ui: &mut Ui, gs: &GameState, st: &mut PlanUi) {
     card(ui, "Your saved builds", |ui| {
         if let Some(p) = &st.builds.problem {
             ui.add(Label::new(RichText::new(format!("{} {p}", icon::WARNING_CIRCLE)).color(pal::bad())).wrap());
+            if widgets::button(ui, "Reload saved builds").clicked() {
+                st.reload_builds();
+                return;
+            }
             ui.add_space(4.0);
         }
         if let Some(n) = &st.builds.notice {
@@ -425,7 +539,7 @@ fn saved_card(ui: &mut Ui, gs: &GameState, st: &mut PlanUi) {
                             }
                         });
                         row.col(|ui| {
-                            let mine = b.ship.and_then(|id| gs.fleet.ships.get(&id)).map(|s| format!(", planned from your {}", s.display_name())).unwrap_or_default();
+                            let mine = b.ship.map(|id| format!(", saved Ship ID {id} · commander unverified")).unwrap_or_default();
                             ui.add(Label::new(b.hull()).truncate()).on_hover_text(format!("{}{mine}", b.hull()));
                         });
                         row.col(|ui| {
@@ -683,7 +797,13 @@ fn resolve(gs: &GameState, st: &PlanUi, pick: &Pick, label: Option<&str>, target
             (plan_of(s).ok()?, label.map_or_else(|| format!("Your {}", s.display_name()), str::to_string), if name.is_empty() { s.type_name.clone() } else { name.to_string() })
         }
     };
-    Some(CompareWith { label, short, plan, pick: Some(pick.clone()) })
+    let ship_reference = if let Pick::Ship(id) = pick {
+        let ship = gs.fleet.ships.get(id)?;
+        Some((ship.loadout_json.clone()?, ship.display_name()))
+    } else {
+        None
+    };
+    Some(CompareWith { label, short, plan, ship_reference, pick: Some(pick.clone()) })
 }
 
 /// The choice `label` picks out of `choices`.
@@ -781,6 +901,9 @@ fn save_row(ui: &mut Ui, st: &mut PlanUi, plan: &Plan) {
     }
     if let Some(p) = failed.or_else(|| st.builds.problem.clone().filter(|_| st.save_name.is_some())) {
         ui.add(Label::new(RichText::new(format!("{} {p}", icon::WARNING_CIRCLE)).color(pal::bad())).wrap());
+        if st.builds.problem.is_some() && widgets::button(ui, "Reload saved builds").clicked() {
+            st.reload_builds();
+        }
     }
 }
 
@@ -1496,6 +1619,63 @@ mod phase01dd_plan_tests {
         };
         assert!(render("") >= 340.0);
         assert!(render("no matching module") < 120.0);
+    }
+
+    #[test]
+    fn secondary_ship_references_expire_independently_of_the_draft() {
+        let mut gs = GameState::default();
+        let mut st = PlanUi::default();
+        st.start_new("python");
+        let draft = st.plan.clone();
+        let loadout = draft.as_ref().unwrap().to_loadout().to_string();
+        for id in [7, 8] {
+            let mut ship = Ship::new(id, "python");
+            ship.loadout_json = Some(loadout.clone());
+            gs.fleet.ships.insert(id, ship);
+        }
+        st.compare = resolve(&gs, &st, &Pick::Ship(7), None, false);
+        st.target_with = resolve(&gs, &st, &Pick::Ship(8), None, true);
+        st.compare_text = "Your Python #7".into();
+        st.target = "Your Python #8".into();
+        st.check_reference(&gs);
+        assert!(st.compare.is_some() && st.target_with.is_some());
+        gs.fleet.ships.get_mut(&7).unwrap().loadout_json = None;
+        st.check_reference(&gs);
+        assert!(st.compare.is_none() && st.compare_text.is_empty());
+        assert!(st.target_with.is_some() && !st.target.is_empty());
+        gs.fleet.ships.get_mut(&8).unwrap().ship_type = "cutter".into();
+        st.check_reference(&gs);
+        assert!(st.target_with.is_none() && st.target.is_empty());
+        assert!(resolve(&gs, &st, &Pick::Ship(8), None, true).is_none());
+        assert_eq!(st.plan, draft);
+    }
+
+    #[test]
+    fn ship_scope_change_preserves_the_draft_without_reusing_ship_ids() {
+        let mut gs = GameState::default();
+        let mut st = PlanUi::default();
+        st.start_new("python");
+        let plan = st.plan.clone().unwrap();
+        let mut ship = Ship::new(7, "python");
+        ship.loadout_json = Some(plan.to_loadout().to_string());
+        gs.fleet.ships.insert(7, ship);
+        let saved = SavedBuild::from_plan("Survey", &plan, Some(7));
+        st.open_saved(&gs, &saved);
+        assert_eq!(st.saved_ship_hint, Some(7));
+        assert!(!st.owned() && st.game.is_none());
+        st.start_from_ship(&gs.fleet.ships[&7]);
+        st.check_reference(&gs);
+        assert!(st.owned());
+        let draft = st.plan.clone();
+        gs.fleet.ships.get_mut(&7).unwrap().loadout_json = None;
+        st.check_reference(&gs);
+        assert_eq!(st.plan, draft);
+        assert!(st.ship.is_none() && st.game.is_none() && !st.owned());
+        st.deleting = Some(0);
+        st.saved_ship_hint = Some(7);
+        st.retire_ship_context();
+        assert!(st.saved_ship_hint.is_none() && st.deleting.is_none());
+        assert_eq!(st.plan, draft);
     }
 
     #[test]

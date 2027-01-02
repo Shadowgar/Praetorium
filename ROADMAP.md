@@ -1,6 +1,32 @@
 # Praetorium roadmap
 
-## CURRENT GOVERNANCE — 14 December 2026 — Dual-parity recovery (owner authorized)
+## RECOVERY-01 · Alpha.25 development · 27 December 2026
+
+Continue the existing assignment on [draft PR #69](https://github.com/Shadowgar/Praetorium/pull/69) from [Alpha.24](https://github.com/Shadowgar/Praetorium/commit/5e98a9f5696e61a003249a37d8b002a0ee53bc1f). Preserve all 202 requirements and approved native designs. M1 integrated operation and both parity inventories remain open. STR-14 remains deferred. No authorization for advancement, merge or release. Earlier directions below are historical where superseded.
+
+## Historical RECOVERY-01 · Alpha.24 development
+
+The owner accepted AUDIT-RECOVERY-01 and its revised sequence on 26 December 2026. Authorization covers RECOVERY-01 only. Preserve all 202 original requirements, acceptance gates, approved native designs, scoped decisions and provider restrictions. M1 integrated operation and dual parity remain the first open gate. Preserve STR-14, live gameplay and hosted comparison as separate outstanding decisions or qualifications. No milestone advancement, subsequent assignment, release or merge is authorized. Earlier holds and next steps below are historical wherever they conflict with this decision.
+
+The adopted sequence starts with ordinary application reliability and parity. Reporting and integration foundations support commander evidence, knowledge and ship decisions. Shared Core and 05B remain prerequisites for specialist delivery and final cross-domain verification. Overlapping foundation work grants no gate exit. Retain all EXT-01–06, CODEX-01–06 and SHIP-01–09 obligations alongside the original 181.
+
+## Historical audit checkpoint · 26 December 2026
+
+The reviewed application is 0.1.0-alpha.23 at [f4d3d32](https://github.com/Shadowgar/Praetorium/commit/f4d3d326313b97fd6c61753825fbe7be7ef9db27). The subsequent [7e09e13](https://github.com/Shadowgar/Praetorium/commit/7e09e1332f15e49bf87f2778a5d08fe2be43ecc8) checkpoint changes documentation only. [PR #69](https://github.com/Shadowgar/Praetorium/pull/69) remains a draft. Integrated baseline acceptance, visual and functional parity, reporting authorization and pending delivery across restart, broader integrations, planning and gameplay qualification remain open. No Alpha.24 delivery or milestone closure is claimed.
+
+Development is held for independent technical review and owner decision. Earlier phase labels and next-step instructions below are historical. The full scope includes 181 specialist requirements, six external integration requirements, six Codex requirements and nine shipbuilding requirements. No new implementation, merge or release is authorized here.
+
+See [permanent governance](AGENTS.md).
+
+## PROD-RECOVERY-05R | 21 December 2026
+
+Independent oversight accepted 05R-V and 05R-VR at their defined scope. [05R-L](docs/PROD-RECOVERY-05R-L.md) records owner authorization and private qualification for EDDN and EDAstro. EDSM and Inara excluded. Sharing remains off and operational acceptance open pending individual acknowledgements. Preserve all 181 requirements, approved R12 designs and 05A architecture. RECOVERY-03 remains reopened. PROD-RECOVERY-05B is the next substantive intelligence assignment, pending separate direction.
+
+## Current R12 direction — 16 December 2026
+
+Follow the [presentation freeze and recovery plan](docs/design/unified-command-workspace/dashboard-r12/RECOVERY.md). This takes precedence over earlier stage sequencing, resource holds and per-phase acceptance instructions for R12. Keep 01–05 scoped decisions. Phase 06 gameplay acceptance remains open. When assigned, complete 07–12 as one native Rust/egui presentation package with a consolidated visual review. Preserve both parity inventories for final acceptance. Keep PR #69 draft and all 181 requirements intact. Separate authorization follows for targeted architecture and gameplay repairs, then integrated owner acceptance before roadmap continuation. No release or merge.
+
+## Historical governance — 14 December 2026 — Dual-parity recovery (owner authorized)
 
 The [Praetorium Dual-Parity Implementation Standard](docs/DUAL_PARITY_STANDARD.md) is binding for all approved UI assignments. R12 remains the exact approved visual/interaction target; preserve existing functionality independently. 100% of both applicable inventories must be verified, no unauthorized substitutions, no material unresolved deviations. Prior native R12 presentation at `7acc1b8bb0c6eb61736d51718ed369fdf63cd63e` (draft PR #69 checkpoint `938531d0a4a0082d4859c9f2f9c61627b27901b5`) is rejected for material visual/interaction nonconformance. Functional progress remains potentially reusable. Compilation, contained geometry and label-presence tests did not establish visual fidelity. No framework migration justified. Retain native Rust/egui.
 

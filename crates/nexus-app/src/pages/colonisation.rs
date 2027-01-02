@@ -11,6 +11,8 @@ use nexus_model::GameState;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 
+mod staging;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -59,6 +61,7 @@ mod tests {
 
 #[derive(Default)]
 pub struct ColonisationUi {
+    staging: staging::Plan,
     suppliers: Slot<Result<Vec<Supplier>, String>>,
     request: Option<SupplierRequest>,
 }
@@ -107,6 +110,7 @@ pub struct ColonisationPrefs {
 pub fn show(ui: &mut Ui, gs: &GameState, market: &MarketService, st: &mut ColonisationUi, prefs: &mut ColonisationPrefs) -> bool {
     let col = &gs.colonisation;
     if col.depots.is_empty() && col.claims.is_empty() {
+        if st.request.is_some() { st.cancel_search(); }
         empty(ui, icon::BUILDINGS, "No colonisation activity", "Dock at a construction site and its shopping list appears here automatically.");
         return false;
     }
@@ -125,9 +129,15 @@ pub fn show(ui: &mut Ui, gs: &GameState, market: &MarketService, st: &mut Coloni
         st.cancel_search();
     }
 
+    st.staging.panel(ui, gs, &yours, now);
     section(ui, "Your constructions");
     if yours.is_empty() {
-        footnote(ui, "None in your journals. A construction counts as yours once you've claimed its system or delivered to it.");
+        let hidden_count = hidden.iter().filter(|(_, inv)| inv.is_yours()).count();
+        if hidden_count > 0 {
+            footnote(ui, &format!("All {hidden_count} recorded projects with a claim or delivery are hidden. Use Hidden below to restore them."));
+        } else {
+            footnote(ui, "No depot with an active system claim or a recorded delivery from you.");
+        }
     }
     for (d, inv) in &yours {
         if depot_card(ui, gs, d, *inv, now, market, st) {
@@ -138,11 +148,10 @@ pub fn show(ui: &mut Ui, gs: &GameState, market: &MarketService, st: &mut Coloni
 
     if !visited.is_empty() {
         ui.add_space(4.0);
-        disclosure(ui, &mut prefs.show_visited, &format!("Depots you only docked at ({})", visited.len()));
+        disclosure(ui, &mut prefs.show_visited, &format!("Other recorded depots ({})", visited.len()));
         footnote(
             ui,
-            "You docked at these, but your journals show no claim of their system and no delivery from you, so they're most likely other \
-             commanders' projects. Deliver to one and it moves up to your constructions.",
+            "These depots have no matching active system claim or recorded delivery from you. Ownership is unverified.",
         );
         if prefs.show_visited {
             ui.add_space(6.0);
@@ -207,7 +216,8 @@ fn depot_title(d: &Depot) -> String {
 /// One depot's card; returns true when its Hide button was clicked.
 fn depot_card(ui: &mut Ui, gs: &GameState, d: &Depot, inv: Involvement, now: Timestamp, market: &MarketService, st: &mut ColonisationUi) -> bool {
     let cargo = &gs.inventory.cargo;
-    let stale = d.is_stale(now);
+    let dated = !d.updated.is_zero() && d.updated <= now;
+    let stale = dated && d.is_stale(now);
     let mut hide = false;
     card(ui, "", |ui| {
         ui.horizontal(|ui| {
@@ -222,9 +232,10 @@ fn depot_card(ui: &mut Ui, gs: &GameState, d: &Depot, inv: Involvement, now: Tim
         let whose = match inv {
             Involvement::Claimed => "in a system you claimed".to_string(),
             Involvement::Contributed => format!("you delivered {} t", nexus_data::names::group_digits(d.delivered_tons())),
-            Involvement::Visited => "you only docked here".to_string(),
+            Involvement::Visited => "no active claim or delivery recorded".to_string(),
         };
-        ui.label(RichText::new(format!("{kind} · {whose} · updated {}", crate::widgets::ago(d.updated))).size(size::FOOTNOTE).color(pal::dim()));
+        let when = if dated { format!("updated {}", crate::widgets::ago(d.updated)) } else { "update time unverified".into() };
+        ui.label(RichText::new(format!("{kind} · {whose} · {when}")).size(size::FOOTNOTE).color(pal::dim()));
         ui.add_space(4.0);
         facts(ui, &[
             ("Progress", format!("{:.1}%", d.progress * 100.0), pal::good()),
@@ -242,7 +253,7 @@ fn depot_card(ui: &mut Ui, gs: &GameState, d: &Depot, inv: Involvement, now: Tim
         if stale {
             let days = now.secs_since(d.updated) / 86_400;
             let why = if d.colonisation_ship {
-                "A colonisation ship has four weeks to be finished, so this one has been finished or has expired by now."
+                "The four-week construction window has passed. Completion or expiry is unconfirmed."
             } else {
                 "The game updates a depot only while you're docked there, so it may have moved on or been finished since."
             };
@@ -304,15 +315,106 @@ fn depot_card(ui: &mut Ui, gs: &GameState, d: &Depot, inv: Involvement, now: Tim
             ui.spacing_mut().item_spacing.y = spacing;
         }
         // An expired colonisation ship needs nothing more; other out-of-date sites may still want the goods.
-        if hide && st.request.as_ref().is_some_and(|request| request.market_id == d.market_id) {
+        if (hide || d.finished() || !dated || stale && d.colonisation_ship) && st.request.as_ref().is_some_and(|request| request.market_id == d.market_id) {
             st.cancel_search();
         }
-        if !(hide || d.finished() || stale && d.colonisation_ship) {
+        if !dated && !d.finished() {
+            footnote(ui, "Refresh the depot record before searching for suppliers.");
+        } else if !(hide || d.finished() || stale && d.colonisation_ship) {
             ui.add_space(6.0);
             suppliers_section(ui, gs, d, market, st);
         }
     });
     hide
+}
+
+/// One proposed load at a time. Exclude assigned and stolen cargo from
+/// deliverable quantities but retain their full hold occupancy.
+fn mixed_load(
+    goods: &mut [(&str, &str, i64, i64, i64)],
+    mut free: i64,
+    mut funds: i64,
+) -> (Vec<String>, i64, i128) {
+    let mut seen = std::collections::HashSet::new();
+    let mut load = Vec::new();
+    let mut cost = 0;
+    let mut margin = 0;
+    goods.sort_by_key(|&(symbol, _, _, price, payment)| {
+        (
+            Reverse(i128::from(payment) - i128::from(price)),
+            price,
+            symbol,
+        )
+    });
+    for &(symbol, name, qty, price, payment) in goods.iter() {
+        if price <= 0 || payment <= 0 || !seen.insert(symbol) {
+            continue;
+        }
+        let n = qty.min(free).min(funds / price);
+        if n <= 0 {
+            continue;
+        }
+        load.push(format!("{n} t {name}"));
+        free -= n;
+        funds -= n * price;
+        cost += n * price;
+        margin += i128::from(n) * i128::from(payment - price);
+    }
+    (load, cost, margin)
+}
+
+#[test]
+fn shared_depot_load_never_reuses_capital_hold_or_duplicate_stock() {
+    let mut rows = [
+        ("b", "B", 12, 20, 30),
+        ("a", "A", 3, 10, 40),
+        ("a", "A", 3, 10, 40),
+    ];
+    assert_eq!(
+        mixed_load(&mut rows, 8, 100),
+        (vec!["3 t A".into(), "3 t B".into()], 90, 120)
+    );
+    assert_eq!(mixed_load(&mut rows, 4, 100).1, 50);
+}
+
+fn supply_load(remaining:i64,aboard:i64,free:i64,stock:i64,price:i64,capital:i64,reserve:i64,rate:i64)->Option<(i64,i64,i128)>{
+    if remaining<=0 || aboard<0 || free<0 || price<=0 || stock<0 || reserve<=0 || rate<=0 {return None;}
+    let tonnes=(remaining-aboard).max(0).min(free).min(stock).min(capital.saturating_sub(reserve).max(0)/price);
+    Some((tonnes,tonnes*price,i128::from(tonnes)*i128::from(rate-price)))
+}
+#[test]
+fn depot_load_reserves_rebuy_and_excludes_delivered_or_held_units(){
+    assert_eq!(supply_load(100,10,15,30,50,1500,1000,40),Some((10,500,-100)));
+    assert_eq!(supply_load(11,10,15,30,50,1500,1000,90),Some((1,50,40)));
+    assert!(supply_load(11,10,15,30,50,1500,0,90).is_none());
+}
+
+fn deliverable(cargo: &nexus_model::inventory::CargoHold, symbol: &str) -> i64 {
+    cargo.items.iter().filter(|i| i.symbol == symbol && i.mission_id.is_none() && i.stolen >= 0)
+        .map(|i| i.count.saturating_sub(i.stolen).max(0)).fold(0, i64::saturating_add)
+}
+
+fn purchases(d: &Depot, aboard: impl Fn(&str) -> i64) -> Vec<finder::Line> {
+    d.resources.iter().filter_map(|r| {
+        let missing = r.remaining().saturating_sub(aboard(&r.symbol));
+        (missing > 0).then(|| (r.symbol.clone(), r.name.clone(), missing))
+    }).collect()
+}
+
+#[test]
+fn depot_search_excludes_covered_lines_and_only_counts_unassigned_clean_tonnes() {
+    use nexus_model::{colonisation::DepotResource, inventory::CargoEntry};
+    let mut gs = GameState::default();
+    let cargo = &mut gs.inventory.cargo;
+    let entry = |count, stolen, mission_id| CargoEntry { symbol: "steel".into(), name: "Steel".into(), count, stolen, mission_id };
+    cargo.items = vec![entry(8, 3, None), entry(6, 0, Some(7))];
+    let mut depot = Depot::default();
+    depot.resources.push(DepotResource { symbol: "steel".into(), name: "Steel".into(), required: 9, provided: 3, payment: 10 });
+    assert_eq!(purchases(&depot, |_| 0)[0].2, 6);
+    assert_eq!(purchases(&depot, |s| deliverable(cargo, s))[0].2, 1);
+    cargo.items.push(entry(1, 0, None));
+    assert!(purchases(&depot, |s| deliverable(cargo, s)).is_empty());
+    assert_eq!(cargo.total(), 15);
 }
 
 /// "Where do I buy this?": the nearest stations with stock for each commodity still needed,
@@ -332,28 +434,48 @@ fn suppliers_section(ui: &mut Ui, gs: &GameState, d: &Depot, market: &MarketServ
         return;
     }
     let Some(db) = market.db.clone() else { return };
-    let hold = gs.fleet.current().map(|s| i64::from(s.cargo_capacity)).filter(|c| *c > 0).unwrap_or(100);
+    let cargo=&gs.inventory.cargo;
+    let now=Timestamp::now();
+    let ship=gs.fleet.current().filter(|_| staging::manifest(gs, now));
+    let available=ship.map(|s|(i64::from(s.cargo_capacity)-cargo.total()).max(0));
+    let hold=available.unwrap_or(1).max(1);
+    let assigned: std::collections::BTreeMap<_, _> = d.resources.iter().map(|r| {
+        (r.symbol.as_str(), st.staging.available(d.market_id, &r.symbol, ship.map_or(0, |_| deliverable(cargo, &r.symbol))) + st.staging.staged(d.market_id, &r.symbol))
+    }).collect();
+    let aboard = |item: &str| assigned.get(item).copied().unwrap_or(0);
+    let needs = purchases(d, aboard);
+    if needs.is_empty() {
+        if selected { st.cancel_search(); }
+        if d.remaining_tons() > 0 {
+            footnote(ui, "Ship reservations and any manually verified carrier stock cover the remaining quantities. Delivery is still required.");
+        }
+        return;
+    }
+    let capital = gs.trade_capital().filter(|_| {
+        let at = gs.history.credit_observed_at;
+        !at.is_zero() && at >= gs.cmdr.last_login && at <= gs.last_event && at <= now
+    });
+    if available.is_none(){footnote(ui,"Capacity unverified. Searching for single-tonne listings. Refresh loadout and cargo to plan a load.");}
+    else if available==Some(0){footnote(ui,"No recorded free space. Unload before buying. Showing single-tonne listings.");}
+    else {footnote(ui,"Each load is a separate alternative. Recheck stock and depot demand before buying. Margins exclude travel expenses.");}
     let pad = finder::ship_pad(gs);
     let request = SupplierRequest {
         market_id: d.market_id,
         address: d.system_address,
         journal_pos: d.star_pos,
-        needs: d.resources.iter().filter(|r| r.remaining() > 0).map(|r| (r.symbol.clone(), r.name.clone(), r.remaining())).collect(),
+        needs,
         pad,
         hold,
     };
-    if selected && (st.request.as_ref() != Some(&request) || request.needs.is_empty()) {
+    if selected && st.request.as_ref() != Some(&request) {
         st.cancel_search();
-    }
-    if request.needs.is_empty() {
-        return;
     }
     if st.request.as_ref() == Some(&request) {
         st.suppliers.tick_result();
     }
     ui.horizontal_wrapped(|ui| {
         let busy = st.suppliers.busy() && st.request.as_ref() == Some(&request);
-        let label = format!("{} Where to buy (nearest {} pad, {} t hold)", icon::MAGNIFYING_GLASS, pad.unwrap_or('L'), hold);
+        let label = format!("{} Where to buy (nearest {} pad, up to {} t)", icon::MAGNIFYING_GLASS, pad.unwrap_or('L'), hold);
         if ui.add_enabled(!busy, egui::Button::new(RichText::new(label).color(pal::accent()))).clicked() {
             st.cancel_search();
             let search = request.clone();
@@ -375,6 +497,62 @@ fn suppliers_section(ui: &mut Ui, gs: &GameState, d: &Depot, market: &MarketServ
             ui.label(RichText::new(e).color(pal::bad()));
         }
         Some(Ok(list)) => {
+            if !d.is_stale(now)
+                && d.updated <= now
+                && !d.updated.is_zero()
+                && let (Some(ship), Some(free), Some(credits)) =
+                    (ship, available, capital)
+                && ship.rebuy > 0
+                && free > 0
+            {
+                let mut stops = std::collections::BTreeMap::new();
+                for s in list {
+                    let Some(r) = d.resources.iter().find(|r| r.symbol == s.symbol) else {
+                        continue;
+                    };
+                    for h in &s.hits {
+                        if h.market_id == 0
+                            || h.market_id == d.market_id
+                            || h.is_carrier
+                            || h.price <= 0
+                            || h.quantity <= 0
+                            || !now
+                                .0
+                                .checked_sub(h.updated_unix)
+                                .is_some_and(|age| (0..=7 * 86400).contains(&age))
+                        {
+                            continue;
+                        }
+                        let qty = r
+                            .remaining()
+                            .saturating_sub(aboard(&s.symbol))
+                            .min(h.quantity);
+                        if qty > 0 && r.payment > 0 {
+                            stops
+                                .entry((h.market_id, &h.station, &h.system))
+                                .or_insert_with(Vec::new)
+                                .push((
+                                    s.symbol.as_str(),
+                                    s.name.as_str(),
+                                    qty,
+                                    h.price,
+                                    r.payment,
+                                ));
+                        }
+                    }
+                }
+                for ((_, station, system), mut goods) in stops {
+                    let (load, cost, margin) =
+                        mixed_load(&mut goods, free, credits.saturating_sub(ship.rebuy));
+                    if load.len() > 1 {
+                        ui.label(format!("One pickup · {station} in {system} → {} · {} · {cost} Cr purchase · {margin:+} Cr projected margin",d.system,load.join(", ")));
+                        footnote(
+                            ui,
+                            "Alternative load by margin per tonne. Shared hold and funds after rebuy. Check pads, docking and demand. Travel expenses excluded.",
+                        );
+                    }
+                }
+            }
             let table = Comparison::new(ui, &["Commodity", "Nearest seller", "Distance", "Price / stock", "Data age"], &[128.0, 180.0, 84.0, 184.0, 92.0]);
             if !table.stacked {
                 table.header(ui, |ui, i| th(ui, table.labels[i]));
@@ -411,6 +589,14 @@ fn suppliers_section(ui: &mut Ui, gs: &GameState, d: &Depot, market: &MarketServ
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(RichText::new(format!("{} Cr", nexus_data::names::group_digits(h.price))).color(pal::gold()));
                                 ui.label(RichText::new(format!("{} t", nexus_data::names::group_digits(h.quantity))).color(pal::text()));
+                                if !d.is_stale(now) && d.updated<=now && !d.updated.is_zero()
+                                    && now.0.checked_sub(h.updated_unix).is_some_and(|age|(0..=7*86400).contains(&age))
+                                    && h.market_id != 0 && h.market_id != d.market_id && !h.is_carrier
+                                    && let (Some(ship),Some(free),Some(credits),Some(line))=(ship,available,capital,d.resources.iter().find(|r|r.symbol==s.symbol))
+                                    && let Some((tons,cost,margin))=supply_load(line.remaining(),aboard(&s.symbol),free,h.quantity,h.price,credits,ship.rebuy,line.payment){
+                                    if tons>0{ui.label(format!("{tons} t · {cost} Cr · {margin:+} Cr margin"));}
+                                    else{ui.label("No additional load within recorded limits");}
+                                } else {ui.label("Load estimate unverified");}
                             });
                         }
                         _ => { ui.label(RichText::new(crate::widgets::ago(Timestamp(h.updated_unix))).color(pal::faint())); }
@@ -482,6 +668,11 @@ fn design_02b_03_depots_and_suppliers() {
     screen.rect("Depot 2");
     assert!(prefs.hidden.is_empty() && st.request.is_none());
     assert_eq!(screen.copied, ["Remote"]);
+    prefs.hidden = vec![1, 2];
+    screen.settle(|ui| { show(ui, &gs, &market, &mut st, &mut prefs); });
+    screen.rect("All 2 recorded projects");
+    assert!(screen.find("No depot with an active").is_none());
+    prefs.hidden.clear();
 
     for depot in gs.colonisation.depots.values_mut() {
         depot.complete = depot.market_id == 1;

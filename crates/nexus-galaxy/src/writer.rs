@@ -715,7 +715,7 @@ type SystemRef = (i64, String, Option<[f64; 3]>);
 fn resolve_system(tx: &Transaction, name_lower: &str) -> Result<Option<SystemRef>> {
     let row = tx
         .prepare_cached(
-            "SELECT id64, name, x, y, z FROM systems WHERE name_lower = ?1 ORDER BY (x IS NULL), updated DESC LIMIT 1",
+            "SELECT id64, name, x, y, z FROM systems WHERE name_lower = ?1 AND (SELECT count(*) FROM systems WHERE name_lower = ?1) = 1",
         )?
         .query_row([name_lower], |r| Ok((r.get(0)?, r.get(1)?, opt_pos(r.get(2)?, r.get(3)?, r.get(4)?))))
         .optional()?;
@@ -955,6 +955,32 @@ impl Ctx {
         if u.system_id64 <= 1 || u.system_id64 > i64::MAX as u64 {
             return Ok(false);
         }
+        if let Some(name) = &u.system_name {
+            let id = u.system_id64 as i64;
+            let known = tx.prepare_cached("SELECT name FROM systems WHERE id64=?")?
+                .query_row([id], |r| r.get::<_,String>(0)).optional()?;
+            if known.as_ref().is_some_and(|n| !n.eq_ignore_ascii_case(name)) {
+                tx.execute("UPDATE identity_observations SET conflict=1 WHERE address=? AND body=-1 AND conflict=0",[id])?;
+                return Ok(false);
+            }
+            if known.is_none() && u.source == Source::Journal {
+                self.apply_system(tx,&SystemUpdate { id64:u.system_id64, name:name.clone(),
+                    pos:None, details:None, timestamp:u.timestamp, source:u.source })?;
+            }
+        }
+        // A second provider ID for a journal-named body must not create a duplicate.
+        if u.source != Source::Journal && let Some(name) = u.name.as_deref().filter(|s| !s.is_empty()) {
+            let alias = tx.prepare_cached("SELECT b.body_id FROM bodies b JOIN identity_observations i
+                ON i.address=b.system_id64 AND i.body=b.body_id
+                WHERE b.name=? AND b.system_id64=? AND b.body_id<>? AND i.source=? LIMIT 1")?
+                .query_row(rusqlite::params![name, u.system_id64 as i64, u.body_id, Source::Journal.code()],
+                    |r| r.get::<_, i64>(0)).optional()?;
+            if let Some(id) = alias {
+                tx.execute("UPDATE identity_observations SET conflict=1 WHERE address=? AND body=? AND conflict=0",
+                    [u.system_id64 as i64, id])?;
+                return Ok(false);
+            }
+        }
         let existing = bodies::load(tx, u.system_id64, u.body_id)?;
         let mut row = match &existing {
             Some(r) => r.clone(),
@@ -965,6 +991,14 @@ impl Ctx {
             },
             None => return Ok(false),
         };
+        let conflict = row.name.as_ref().zip(u.name.as_ref()).is_some_and(|(a,b)| !a.eq_ignore_ascii_case(b));
+        if !crate::identity::accept(tx, u.system_id64 as i64, i64::from(u.body_id), u.source, u.timestamp, conflict)? {
+            return Ok(false);
+        }
+        if conflict {
+            // Do not carry another body's scan, flags or signals across a journal correction.
+            row = BodyInfo { system_id64: u.system_id64, body_id: u.body_id, ..Default::default() };
+        }
         bodies::merge(&mut row, u);
         let changed = existing.as_ref() != Some(&row);
         if changed {
@@ -1256,9 +1290,15 @@ impl Ctx {
                 ))
             })
             .optional()?;
-        let details_newer = match &existing {
+        let conflict = existing.as_ref().is_some_and(|(old, pos, _)| {
+            !old.eq_ignore_ascii_case(name) || pos.zip(s.pos).is_some_and(|(a,b)| a != b)
+        });
+        if !crate::identity::accept(tx, id, -1, s.source, s.timestamp, conflict)? {
+            return Ok(false);
+        }
+        let details_newer = conflict || match &existing {
             None => true,
-            Some((_, _, updated)) => s.timestamp >= *updated,
+            Some((_, _, updated)) => s.timestamp > *updated || (s.timestamp == *updated && s.source == Source::Journal),
         };
         match &existing {
             None => {
@@ -1273,13 +1313,16 @@ impl Ctx {
                 refresh_linked_stations(tx, id, name, s.pos, &mut self.dirty.borrow_mut())?;
             }
             Some((old_name, old_pos, _)) => {
-                let new_pos = s.pos.or(*old_pos);
+                let new_pos = if conflict { s.pos } else { old_pos.or(s.pos) };
                 let pos_changed = new_pos != *old_pos;
-                if old_name != name || pos_changed {
+                if (old_name != name && s.source == Source::Journal) || pos_changed {
                     changed = true;
                     let (x, y, z) = split_pos(new_pos);
                     tx.prepare_cached("UPDATE systems SET name = ?2, name_lower = ?3, x = ?4, y = ?5, z = ?6 WHERE id64 = ?1")?
                         .execute(params![id, name, lower, x, y, z])?;
+                    if new_pos.is_none() && pos_changed {
+                        tx.execute("DELETE FROM systems_rtree WHERE id=?1", [id])?;
+                    }
                     if let Some(p) = new_pos
                         && pos_changed
                     {
@@ -1519,6 +1562,7 @@ impl Ctx {
         self.apply_system(
             tx,
             &SystemUpdate {
+                source: Source::Spansh,
                 id64: f.system_id64,
                 name: f.system_name.clone(),
                 pos: f.pos,

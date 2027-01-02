@@ -11,6 +11,15 @@ use rusqlite::{
 };
 use std::time::Duration;
 
+pub(super) const PENDING_SCHEMA: &str = "CREATE TABLE pending_plan (
+    scope_id INTEGER PRIMARY KEY REFERENCES memory_scope(scope_id) ON DELETE CASCADE,
+    data BLOB NOT NULL CHECK(length(data) <= 131072)
+) STRICT";
+
+pub(super) fn has_pending_table(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='pending_plan')", [], |row| row.get(0))
+}
+
 pub(super) const VERSION: i32 = 2;
 pub(super) const MISSION_VERSION: i32 = 3;
 pub(super) const MISSION_SCHEMA: &str = include_str!("mission.sql");
@@ -146,11 +155,33 @@ impl RelationalStore {
                     "Objective memory changed. Reload and try again.".into(),
                 ));
             }
+            // Both mutations share this revision check, journal boundary and transaction.
+            // A stale choice or a missing boundary must leave the old objective intact.
+            let mut acceptance_revision = revision;
+            let command = match command {
+                Command::ApproveIncomeTrip { draft, choice } if mission_storage => {
+                    if memory.active.is_some_and(|id| memory.has_current_mission(id))
+                        || !choice.matches_income_draft(&draft) {
+                        return Err(Error::Rejected("Review the current mission and income conditions again.".into()));
+                    }
+                    if let Some(plan) = &memory.pending_plan {
+                        if plan.trip.as_ref() != Some(&choice) || plan.offer.draft != draft {
+                            return Err(Error::Rejected("Pending mission changed. Review it again.".into()));
+                        }
+                        memory.pending_plan = None;
+                    }
+                    memory.apply(Command::CreateActive(draft), at).map_err(Error::Rejected)?;
+                    // A newly created objective first exists in the committed revision.
+                    acceptance_revision = revision.checked_add(1).ok_or(Error::DamagedScope)?;
+                    Command::AcceptMission(memory.active.ok_or(Error::DamagedScope)?, choice)
+                }
+                other => other,
+            };
             match command {
                 Command::AcceptMission(id, choice) if mission_storage => {
                     let context = mission_context.as_ref().ok_or_else(missions::no_boundary)?;
                     let activation = context.boundary(scope)?;
-                    let mut accepted = crate::objectives::mission::Accepted::new(&memory, id, revision, choice, activation)
+                    let mut accepted = crate::objectives::mission::Accepted::new(&memory, id, acceptance_revision, choice, activation)
                         .map_err(Error::Rejected)?;
                     accepted.outcome = Some(context.outcome(scope, &accepted, at));
                     memory.missions.push(accepted);
@@ -247,6 +278,27 @@ pub(in crate::objectives) fn read_scope(
     }
 }
 
+pub(super) fn project_legacy_trades(tx: &Transaction<'_>, scope: &Scope) -> Result<(), Error> {
+    let Some(header) = read_header(tx, scope)? else {
+        return Ok(());
+    };
+    let mut saved = read_scope(tx, scope)?;
+    let previous = missions::read(tx, header.scope_id, header.revision, &saved.memory)?;
+    saved.memory.missions = previous.clone();
+    for plan in &mut saved.memory.missions {
+        plan.project_trade().ok_or(Error::DamagedScope)?;
+    }
+    if previous != saved.memory.missions {
+        missions::write(tx, header.scope_id, &previous, &mut saved)?;
+        if missions::read(tx, header.scope_id, header.revision, &saved.memory)?
+            != saved.memory.missions
+        {
+            return Err(Error::DamagedScope);
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn verify_missions(tx: &Transaction<'_>, scope: &Scope) -> Result<(), Error> {
     if let Some(header) = read_header(tx, scope)? {
         missions::read(tx, header.scope_id, header.revision, &project(tx, header)?)?;
@@ -261,6 +313,14 @@ fn project(tx: &Transaction<'_>, header: ScopeHeader) -> Result<Memory, Error> {
         active: header.active,
         ..Memory::default()
     };
+    if has_pending_table(tx)? {
+        let data: Option<Vec<u8>> = tx.query_row(
+            "SELECT data FROM pending_plan WHERE scope_id=?1", [scope_id], |row| row.get(0)
+        ).optional()?;
+        if let Some(data) = data {
+            memory.pending_plan = Some(serde_json::from_slice(&data).map_err(|_| Error::DamagedScope)?);
+        }
+    }
     let mut records = tx.prepare(
         "SELECT r.*,
             EXISTS(SELECT 1 FROM draft_step s WHERE s.scope_id = r.scope_id AND s.record_id = r.id) AS has_steps,
@@ -362,10 +422,16 @@ fn read_draft(
             }
         }
     };
+    let raw:String=row.get("constraints")?;
+    let (constraints,fitting)=if let Some(data)=raw.strip_prefix(crate::refit::PREFIX) {
+        let (label,order):(String,crate::refit::Order)=serde_json::from_str(data).map_err(|_|Error::DamagedScope)?;
+        (label,Some(order))
+    } else {(raw,None)};
     Ok(Draft {
+        fitting,
         title: row.get("title")?,
         description: row.get("description")?,
-        constraints: row.get("constraints")?,
+        constraints,
         criterion,
         steps,
     }.from_storage())
@@ -461,6 +527,16 @@ pub(in crate::objectives) fn write_scope(
     )?;
     // Replace this bounded projection atomically. Deferred links survive replacement
     // of their targets within the transaction. Child rows cascade on removal.
+    if let Some(plan) = &memory.pending_plan {
+        if !has_pending_table(tx)? {
+            tx.execute_batch(PENDING_SCHEMA)?;
+        }
+        let data = serde_json::to_vec(plan).map_err(|_| Error::DamagedScope)?;
+        tx.execute("INSERT INTO pending_plan(scope_id,data) VALUES (?1,?2)
+                    ON CONFLICT(scope_id) DO UPDATE SET data=excluded.data", params![scope_id, data])?;
+    } else if has_pending_table(tx)? {
+        tx.execute("DELETE FROM pending_plan WHERE scope_id=?1", [scope_id])?;
+    }
     tx.execute("DELETE FROM memory_record WHERE scope_id = ?1", [scope_id])?;
     for (position, objective) in memory.objectives.iter().enumerate() {
         let id = Unsigned(objective.id);
@@ -506,6 +582,12 @@ fn write_draft(
     draft: &Draft,
     owner: DraftOwner<'_>,
 ) -> Result<(), rusqlite::Error> {
+    // Save the typed contract together with the human-facing conditions and
+    // progress in the same scope transaction. Legacy untagged rows stay intact.
+    let conditions=if let Some(order)=&draft.fitting {
+        Some(format!("{}{}",crate::refit::PREFIX,serde_json::to_string(&(&draft.constraints,order))
+            .map_err(|e|rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?))
+    } else {None};
     let compatible = draft.compatibility_form();
     let draft = compatible.as_ref();
     let (criterion, target_number, target_system) = match &draft.criterion {
@@ -542,7 +624,7 @@ fn write_draft(
             author, status, confirmed, estimate, progress_source, observed_at, at, accepted_objective_id
          ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
     )?.execute(params![
-        scope_id, id, kind, position as i64, draft.title, draft.description, draft.constraints, criterion,
+        scope_id, id, kind, position as i64, draft.title, draft.description, conditions.as_ref().unwrap_or(&draft.constraints), criterion,
         target_number, target_system, author, status, progress.confirmed, progress.estimate,
         progress.source, progress.observed_at, at, accepted,
     ])?;

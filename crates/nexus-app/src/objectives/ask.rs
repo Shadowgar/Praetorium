@@ -3,7 +3,7 @@ use super::{Criterion, Draft, MAX_TEXT, MAX_TITLE, Memory, Outcome, validate_tex
 use nexus_ai::ToolSpec;
 use nexus_model::GameState;
 use parking_lot::Mutex;
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -12,7 +12,7 @@ const MAX_RESULT_BYTES: usize = 2_400;
 pub const RETRIEVE: &str = "objective_context";
 pub const PROPOSE: &str = "propose_objective";
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ObjectiveOffer {
     pub draft: Draft,
 }
@@ -40,6 +40,8 @@ struct Proposed {
 
 #[derive(Default)]
 pub struct AskMemory {
+    pub(crate) proposal_context: bool,
+    read_only: bool,
     retrieval: MemoryRetrieval,
     decisions: Vec<(String, bool)>,
     mission: Option<Value>,
@@ -47,6 +49,29 @@ pub struct AskMemory {
 }
 
 impl AskMemory {
+    pub(crate) fn read_only(mut self) -> Self {
+        self.read_only = true;
+        self
+    }
+
+    /// Rebuild only the current survey rows already eligible for this scoped
+    /// tool. Never put the full mission record or saved text into chat replay.
+    pub(crate) fn survey_excerpt(&self) -> Option<String> {
+        Self::survey_rows(self.mission.as_ref()?)
+    }
+
+    pub(crate) fn survey_rows(mission: &Value) -> Option<String> {
+        if mission["objective_scope"] != "active" { return None; }
+        let mut rows = Vec::new();
+        for fact in mission["mission_evidence"].as_array()? {
+            let Ok(row) = serde_json::from_str::<Value>(fact.as_str()?) else { continue };
+            if row.get("estimated_extra_dss_cr").is_some() && row["body"].is_string() {
+                rows.push(row);
+            }
+        }
+        (!rows.is_empty()).then(|| Value::Array(rows).to_string())
+    }
+
     pub(crate) fn for_mission(active: bool, facts: Vec<String>) -> Self {
         let mut mission = json!({"objective_scope": if active { "active" } else { "selected_inactive" },
             "mission_evidence": [], "evidence_truncated": false});
@@ -60,6 +85,7 @@ impl AskMemory {
 
     pub(super) fn new(memory: &Memory, game: Option<&GameState>) -> Self {
         Self {
+            proposal_context: true,
             retrieval: MemoryRetrieval::external(memory, game),
             decisions: memory
                 .proposals
@@ -99,7 +125,7 @@ impl AskMemory {
                 "proposal_title":{"type":"string","maxLength":100}
             }}),
         } };
-        std::iter::once(retrieve).chain((self.mission.is_none() && self.retrieval.unavailable_reason().is_none()).then(|| ToolSpec {
+        std::iter::once(retrieve).chain((!self.read_only && self.mission.is_none() && self.retrieval.unavailable_reason().is_none()).then(|| ToolSpec {
                 name: PROPOSE,
                 description: "Offer a new objective when the commander asks. Only the local confirmation button can save it.",
                 parameters: json!({"type":"object","additionalProperties":false,"required":["title","description","constraints","criterion"],"properties":{
@@ -124,6 +150,7 @@ impl AskMemory {
         }
         match name {
             RETRIEVE => self.retrieve(parse(args)?),
+            PROPOSE if self.read_only => Err("Comparisons cannot propose an objective.".into()),
             PROPOSE if self.retrieval.unavailable_reason().is_none() => self.propose(parse(args)?),
             PROPOSE => Err("Objective storage is not ready.".into()),
             _ => Err("Unknown objective tool.".into()),
@@ -309,6 +336,7 @@ impl AskMemory {
                 Criterion::Destination(place) => Criterion::Destination(place.trim().into()),
                 criterion => criterion,
             },
+            fitting: None,
             steps: Vec::new(),
         };
         draft.validate()?;

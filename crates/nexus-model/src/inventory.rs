@@ -44,6 +44,7 @@ pub struct Materials {
     /// Localised names seen in the journal, keyed by symbol.
     pub names: FxHashMap<String, String>,
     pub updated: Timestamp,
+    changed: Timestamp,
 }
 
 impl Materials {
@@ -85,7 +86,14 @@ impl Materials {
         self.names.get(symbol).cloned().unwrap_or_else(|| nexus_data::names::split_camel(symbol))
     }
 
+    pub fn adjust_at(&mut self,ts:Timestamp,symbol:&str,category:Option<MaterialCategory>,delta:i64,localised:Option<&str>){
+        if ts < self.updated.max(self.changed){return;}
+        self.changed=ts;
+        self.adjust(symbol,category,delta,localised);
+    }
+
     pub fn snapshot(&mut self, m: &ev::Materials, ts: Timestamp) {
+        if ts < self.updated.max(self.changed){return;}
         for (cat, list) in [
             (MaterialCategory::Raw, &m.raw),
             (MaterialCategory::Manufactured, &m.manufactured),
@@ -133,6 +141,8 @@ pub struct CargoEntry {
 #[derive(Debug, Clone, Default)]
 pub struct CargoHold {
     pub items: Vec<CargoEntry>,
+    transfer_pending: bool,
+    changed: Timestamp,
     pub updated: Timestamp,
 }
 
@@ -145,7 +155,29 @@ impl CargoHold {
         self.items.iter().filter(|i| i.symbol == symbol).map(|i| i.count).sum()
     }
 
+    pub fn adjust_at(&mut self,ts:Timestamp,name:&str,localised:Option<&str>,delta:i64,mission_id:Option<u64>){
+        if !self.accepts(ts){return;}
+        self.changed=ts;
+        self.adjust(name,localised,delta,mission_id);
+    }
+
+    /// Transfer records do not identify every source stack. Retain the last manifest for
+    /// inspection but stop offering it as current until the next authoritative snapshot.
+    pub(crate) fn await_manifest(&mut self, ts: Timestamp) {
+        if self.accepts(ts) {
+            self.changed = ts;
+            self.transfer_pending = true;
+            self.updated = Timestamp::default();
+        }
+    }
+
+    pub fn transfer_pending(&self) -> bool { self.transfer_pending }
+
+    pub fn accepts(&self,ts:Timestamp)->bool {ts>=self.updated.max(self.changed)}
+
     pub fn snapshot(&mut self, items: &[ev::CargoItem], ts: Timestamp) {
+        if !self.accepts(ts){return;}
+        self.transfer_pending = false;
         self.items = items
             .iter()
             .map(|c| CargoEntry {
@@ -208,14 +240,15 @@ impl Locker {
                 }
             }
         }
-        fill(&mut self.items, &inv.items);
-        fill(&mut self.components, &inv.components);
-        fill(&mut self.consumables, &inv.consumables);
-        fill(&mut self.data, &inv.data);
-        for (at, present) in self.observed.iter_mut().zip([inv.items.is_some(), inv.components.is_some(), inv.consumables.is_some(), inv.data.is_some()]) {
-            if present { *at = Some(ts); }
+        for (at,(dst,src)) in self.observed.iter_mut().zip([
+            (&mut self.items,&inv.items),(&mut self.components,&inv.components),
+            (&mut self.consumables,&inv.consumables),(&mut self.data,&inv.data)]) {
+            if src.is_some() && at.is_none_or(|t|ts>=t){
+                fill(dst,src);
+                *at=Some(ts);
+                self.updated=self.updated.max(ts);
+            }
         }
-        self.updated = ts;
     }
 
     fn bucket(&mut self, kind: Option<&str>) -> Option<&mut BTreeMap<String, LockerItem>> {

@@ -17,6 +17,13 @@ CREATE TABLE IF NOT EXISTS market_observations (
     PRIMARY KEY (market_id, field)
 ) WITHOUT ROWID;
 
+-- Identity clocks are separate from mutable faction state. -1 denotes the system itself.
+CREATE TABLE IF NOT EXISTS identity_observations (
+    address INTEGER NOT NULL, body INTEGER NOT NULL, source INTEGER NOT NULL,
+    observed INTEGER NOT NULL, retrieved INTEGER NOT NULL, conflict INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(address,body)
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS systems (
     id64                      INTEGER PRIMARY KEY,
     name                      TEXT NOT NULL,
@@ -228,10 +235,20 @@ fn common_pragmas(conn: &Connection) -> Result<()> {
 }
 
 /// Opens the writer connection, enables WAL and creates/migrates the schema.
-pub(crate) fn open_writer(path: &std::path::Path, shared: &crate::writer::Shared) -> Result<Connection> {
+pub(crate) fn open_writer(path: &std::path::Path, shared: &crate::writer::Shared, progress: &mut dyn FnMut(&'static str)) -> Result<Connection> {
+    progress("Opening the local galaxy database");
+    let started = std::time::Instant::now();
+    let size = |suffix: &str| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        std::fs::metadata(name).ok().map(|m| m.len())
+    };
+    tracing::info!(db_bytes = ?size(""), wal_bytes = ?size("-wal"), shm_bytes = ?size("-shm"), "before SQLite open");
     let mut conn = Connection::open(path)?;
     conn.busy_timeout(Duration::from_secs(10))?;
+    progress("Reading SQLite schema and checking compatibility");
     ensure_supported_schema(&conn)?;
+    tracing::info!(elapsed_ms = started.elapsed().as_millis(), "first SQLite schema read complete (includes any automatic recovery)");
     common_pragmas(&conn)?;
     let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
     if !mode.eq_ignore_ascii_case("wal") {
@@ -245,6 +262,7 @@ pub(crate) fn open_writer(path: &std::path::Path, shared: &crate::writer::Shared
     )?;
     conn.set_prepared_statement_cache_capacity(64);
 
+    progress("Preparing galaxy tables and indexes");
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     ensure_supported_schema(&tx)?;
     tx.execute_batch(TABLES)?;
@@ -258,9 +276,14 @@ pub(crate) fn open_writer(path: &std::path::Path, shared: &crate::writer::Shared
     seed_commodities(&tx)?;
     // Build the read projections before advancing the version. They are private until open succeeds.
     shared.load_commodities(&tx)?;
+    progress("Loading local station index");
+    let indexing = std::time::Instant::now();
+    tracing::info!(elapsed_ms = started.elapsed().as_millis(), "loading station index");
     *shared.stations.write() = crate::index::StationIndex::load(&tx)?;
+    progress("Committing database initialization");
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()?;
+    tracing::info!(index_and_commit_ms = indexing.elapsed().as_millis(), wal_bytes = ?size("-wal"), "galaxy writer ready");
     Ok(conn)
 }
 

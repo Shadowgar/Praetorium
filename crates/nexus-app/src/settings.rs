@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    #[serde(deserialize_with = "read_display")]
+    pub dashboard: crate::pages::dashboard::Preferences,
     /// Override for the journal folder (None = auto-detect Saved Games).
     pub journal_dir: Option<PathBuf>,
     /// The game's folder (None = found automatically): HUD & cockpit and Bindings' built-in presets use it.
@@ -186,7 +188,7 @@ mod ai_credential_tests {
         use nexus_ai::ProviderKind::{Custom, OpenAi};
         let mut ai = AiSettings::default();
         ai.provider = OpenAi;
-        ai.model = "fixture-model".into();
+        ai.model = "gpt-5.4-mini".into();
         ai.openai_enabled = true;
         ai.bind("synthetic-key").unwrap();
         assert!(!ai.memory_enabled("F1", "journal-a"));
@@ -197,7 +199,7 @@ mod ai_credential_tests {
 
         let mut reloaded: AiSettings = serde_json::from_str(&serde_json::to_string(&ai).unwrap()).unwrap();
         assert!(reloaded.is_ready());
-        assert_eq!(reloaded.model, "fixture-model");
+        assert_eq!(reloaded.model, "gpt-5.4-mini");
         assert!(!reloaded.memory_enabled("F1", "journal-a"));
         assert!(!authorized.memory_enabled("F2", "journal-a"));
         assert!(!authorized.memory_enabled("F1", "journal-b"));
@@ -233,11 +235,13 @@ mod ai_credential_tests {
         ai.base_url = "https://models.example.invalid/v1".into();
         ai.bind("custom-fixture").unwrap();
         ai.base_url = "https://models.example.invalid/v1/".into();
-        assert!(ai.is_ready());
+        assert!(ai.provider().is_ready());
+        assert!(!ai.is_ready(), "A saved credential cannot authorize an excluded provider");
         ai.base_url = "https://models.example.invalid/v2".into();
         assert!(!ai.is_ready());
         ai.provider = nexus_ai::ProviderKind::Gemini;
-        assert!(ai.is_ready());
+        assert!(ai.provider().is_ready());
+        assert!(!ai.is_ready(), "A saved credential cannot authorize an excluded provider");
         let serialized = serde_json::to_string(&ai).unwrap();
         assert!(!serialized.contains("gemini-fixture"));
         assert!(!format!("{ai:?}").contains("models.example.invalid"));
@@ -251,7 +255,8 @@ mod ai_credential_tests {
         assert!(migrated.get("legacy_api_key").is_some());
         assert!(!ai.is_ready());
         ai.rebind_legacy().unwrap();
-        assert!(ai.is_ready());
+        assert!(ai.provider().is_ready());
+        assert!(!ai.is_ready(), "A saved credential cannot authorize an excluded provider");
         assert_eq!(ai.legacy_credential_status(), crate::secrets::CredentialStatus::Missing);
         ai.provider = nexus_ai::ProviderKind::Gemini;
         assert!(!ai.is_ready());
@@ -272,11 +277,15 @@ mod ai_credential_tests {
         assert!(!ai.is_ready());
         assert!(ai.rebind_legacy().is_err());
         ai.bind("fixture-native").unwrap();
+        assert!(ai.provider().is_ready());
+        assert!(!ai.is_ready(), "A credential cannot authorize an unapproved model");
+        ai.model = "gpt-5.4-mini".into();
         assert!(ai.is_ready());
         ai.openai_enabled = false;
         assert!(!ai.is_ready());
         ai.provider = Custom;
-        assert!(ai.is_ready());
+        assert!(ai.provider().is_ready());
+        assert!(!ai.is_ready(), "A saved credential cannot authorize an excluded provider");
         ai.remove_credential();
         ai.provider = OpenAi;
         ai.openai_enabled = true;
@@ -342,6 +351,16 @@ impl AiSettings {
         self.credentials.iter().find(|c| &c.destination == destination)
     }
 
+    pub fn effective_rates(&self) -> Option<nexus_ai::budget::TokenRates> {
+        let mut rates = self.token_rates?;
+        if self.provider == nexus_ai::ProviderKind::OpenAi
+            && matches!(self.model.trim(), "gpt-5.4-mini" | "gpt-5.4-mini-2026-03-17")
+            && rates.cached_usd_per_million.is_none() && rates.input_usd_per_million == 0.75 {
+            rates.cached_usd_per_million = Some(0.075);
+        }
+        Some(rates)
+    }
+
     pub fn provider(&self) -> nexus_ai::ProviderConfig {
         let mut config = nexus_ai::ProviderConfig::new(self.provider, self.base_url.clone(), self.model.trim().to_string());
         config.openai_enabled = self.openai_enabled;
@@ -353,7 +372,8 @@ impl AiSettings {
     }
 
     pub fn is_ready(&self) -> bool {
-        self.provider().is_ready()
+        let cfg = self.provider();
+        cfg.is_ready() && crate::assistant::model_service_allowed(crate::launch::local_only(), &cfg)
     }
 
     pub fn credential_generation(&self) -> u64 {
@@ -478,7 +498,11 @@ pub struct Accounts {
     pub inara_enabled: bool,
     #[serde(skip)]
     pub inara_profile_consent: bool,
-    /// Sharing consent must be granted again after restart or journal source replacement.
+    /// Digest of service, FID, journal source, sealed credential and sharing mode -> grant ID.
+    pub sharing_grants: std::collections::BTreeMap<String,String>,
+    #[serde(skip)]
+    pub active_grants: [String;4],
+    /// Runtime projection only. Legacy preference flags are never authority.
     #[serde(skip)]
     pub upload_consent: [bool; 4],
     pub inara_api_key: String,
@@ -494,6 +518,7 @@ pub struct Accounts {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            dashboard: Default::default(),
             journal_dir: None,
             game_dir: None,
             support_reminder_dismissed: false,
@@ -643,7 +668,7 @@ impl Settings {
 
 /// Writes a settings file only this user account may read: Linux and macOS keep API keys unencrypted (no DPAPI).
 /// Created that way, and a file left from before is made so too.
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
@@ -763,7 +788,14 @@ pub fn data_dir() -> PathBuf {
 /// Select the profile before any settings, database or lock can be opened.
 pub fn initialize_data_dir(isolated: bool) -> std::io::Result<PathBuf> {
     let dir = if let Some(path) = std::env::var_os(crate::launch::DATA_HOME) {
-        checked_data_dir(PathBuf::from(path), false)?
+        let path = PathBuf::from(path);
+        let fresh = crate::launch::tracing_cockpit();
+        if fresh && !path.is_absolute() {
+            return Err(std::io::Error::other(
+                "Cockpit tracing requires an absolute new profile path",
+            ));
+        }
+        checked_data_dir(path, fresh)?
     } else if isolated {
         let parent = std::env::temp_dir();
         let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
@@ -1387,4 +1419,16 @@ mod tests {
         assert!(!in_app_bundle(Path::new("/Users/cmdr/MacOS")));
         assert!(!in_app_bundle(Path::new("/Users/cmdr/Contents/MacOS")));
     }
+}
+
+// A malformed display preference must never put account settings into recovery.
+fn read_display<'de, D: serde::Deserializer<'de>>(d: D) -> Result<crate::pages::dashboard::Preferences, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    let mut display = serde_json::from_value::<crate::pages::dashboard::Preferences>(value).unwrap_or_default();
+    let mut unique = Vec::new();
+    for page in display.favorites {
+        if !unique.contains(&page) { unique.push(page); }
+    }
+    display.favorites = unique;
+    Ok(display)
 }

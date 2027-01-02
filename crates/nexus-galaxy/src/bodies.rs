@@ -34,14 +34,14 @@ pub(crate) fn admits(u: &BodyUpdate, all_eddn_bodies: bool) -> bool {
 pub(crate) fn merge(b: &mut BodyInfo, u: &BodyUpdate) {
     let ts = u.timestamp;
     if let Some(name) = u.name.as_deref().map(str::trim).filter(|n| !n.is_empty())
-        && (b.name.is_none() || ts >= b.updated_unix)
+        && (b.name.is_none() || (u.source == Source::Journal && ts >= b.updated_unix))
     {
         b.name = Some(name.to_string());
     }
     // A scan is complete: the newest one replaces every physical fact (`None` atmosphere = airless);
     // an older one adds nothing.
     if let Some(s) = &u.scan
-        && b.scan_unix.is_none_or(|t| ts >= t)
+        && b.scan_unix.is_none_or(|t| ts > t || (ts == t && u.source == Source::Journal))
     {
         b.planet_class = Some(s.planet_class.clone()).filter(|c| !c.is_empty());
         b.atmosphere.clone_from(&s.atmosphere);
@@ -66,7 +66,7 @@ pub(crate) fn merge(b: &mut BodyInfo, u: &BodyUpdate) {
         b.checked_online_unix = Some(b.checked_online_unix.map_or(t, |c| c.max(t)));
     }
     if let Some(s) = &u.signals {
-        let newer = b.signals_unix.is_none_or(|t| ts >= t);
+        let newer = b.signals_unix.is_none_or(|t| ts > t || (ts == t && u.source == Source::Journal));
         if newer {
             b.bio_signals = Some(s.bio);
             b.geo_signals = Some(s.geo);
@@ -77,7 +77,7 @@ pub(crate) fn merge(b: &mut BodyInfo, u: &BodyUpdate) {
             b.genera.clone_from(&s.genera);
         }
     }
-    if ts >= b.updated_unix {
+    if ts > b.updated_unix || (ts == b.updated_unix && u.source == Source::Journal) {
         b.updated_unix = ts;
         b.source = u.source;
     }
@@ -249,7 +249,7 @@ pub(crate) fn by_name(conn: &Connection, name: &str) -> Result<Option<BodyInfo>>
     if name.is_empty() {
         return Ok(None);
     }
-    let sql = format!("SELECT {BODY_COLS} FROM bodies WHERE name = ?1 ORDER BY updated DESC LIMIT 1");
+    let sql = format!("SELECT {BODY_COLS} FROM bodies WHERE name = ?1 AND (SELECT count(*) FROM bodies WHERE name = ?1) = 1");
     Ok(conn
         .prepare_cached(&sql)?
         .query_row([name], body_info)

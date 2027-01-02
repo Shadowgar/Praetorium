@@ -8,7 +8,7 @@ use std::time::Instant;
 
 pub(super) mod memory;
 #[cfg(test)]
-mod memory_tests;
+pub(crate) mod memory_tests;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Fact { Balance, System, Both, Objective, Fleet, FleetLocation(Option<usize>) }
@@ -52,6 +52,67 @@ fn classify(question: &str) -> Option<Fact> {
     })
 }
 
+/// Keep command recognition independent of the more permissive goal editor.
+pub(super) fn income_command(question: &str) -> Option<crate::objectives::Draft> {
+    if let Some(draft) = crate::objectives::goal::work_order(question)
+        && crate::objectives::goal::researches_income(&draft) && draft.validate().is_ok()
+    {
+        return Some(draft);
+    }
+    if !nexus_ai::budget::TaskClass::is_income_objective(question) { return None; }
+    crate::objectives::goal::interpret(question.trim().trim_end_matches('?')).ok()
+        .filter(crate::objectives::goal::researches_income)
+}
+
+/// Recognize explicit draft requests before selecting a read-only mission scope.
+/// Keep the goal editor’s precise non-income targets available through Ask.
+pub(super) fn proposal_request(question: &str) -> bool {
+    nexus_ai::budget::TaskClass::requests_proposal(question)
+        || crate::objectives::goal::interpret(question).is_ok_and(|draft|
+            !crate::objectives::goal::researches_income(&draft))
+}
+
+/// Scope gameplay reasoning to the active plan. This selects evidence only,
+/// never an answer, a destination or a command.
+pub(super) fn gameplay(question: &str) -> bool {
+    question.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| matches!(
+        word.to_ascii_lowercase().as_str(),
+        "mission" | "missions" | "planet" | "planets" | "star" | "stars" | "map" | "mapping"
+        | "engineer" | "engineering" | "materials" | "tritium" | "mine" | "deliver"
+        | "system" | "survey" | "exploration" | "exobiology" | "trade" | "mining" | "combat"
+        | "income" | "money" | "profit" | "credits" | "payout" | "earn" | "earned"
+        | "recommend" | "next" | "alternative" | "alternatives" | "opportunity" | "profitable"
+    ))
+}
+
+// Consume the entire request before using the local station search. Unsupported
+// conditions must not silently turn into a broader 50 ly recommendation.
+fn vista_radius(words: &[&str]) -> Option<f64> {
+    let mut radius = None;
+    let mut iter = words.iter().copied();
+    while let Some(word) = iter.next() {
+        match word {
+            "within" if radius.is_none() => {
+                let raw = iter.next()?;
+                let n = if let Some(n) = raw.strip_suffix("ly") {
+                    n
+                } else {
+                    if iter.next()? != "ly" { return None; }
+                    raw
+                }.parse::<f64>().ok()?;
+                if !(0.0..=50.0).contains(&n) { return None; }
+                radius = Some(n);
+            }
+            "where" | "can" | "should" | "could" | "i" | "my" | "the" | "a" | "to"
+            | "is" | "are" | "find" | "me" | "nearest" | "nearby" | "closest" | "sell"
+            | "redeem" | "biological" | "organic" | "exobiology" | "bio" | "data"
+            | "samples" | "vista" | "genomics" | "station" | "please" | "held" => (),
+            _ => return None,
+        }
+    }
+    Some(radius.unwrap_or(50.))
+}
+
 impl AssistantService {
     /// Return false only when the question belongs to the existing assistant path.
     #[cfg(test)]
@@ -71,7 +132,98 @@ impl AssistantService {
         let verified = self.scope.as_ref().is_some_and(|scope| scope.commander.matches(model))
             && model.verified_fid().is_some();
         let within_limit = question.len() <= nexus_ai::agent::MAX_QUESTION_BYTES;
-        let fact = within_limit.then(|| classify(question)).flatten();
+        if verified && within_limit {
+            if let Some(gs)=model.active() && let Some(text)=mining_fleet(question, gs) {
+                self.record_native(question,text,Vec::new(),started);
+                return true;
+            }
+            if let Some((text, draft)) = crate::objectives::comparison::answer(
+                question,
+                AssessmentEvidence::capture(model, live).with_searches(searches),
+                snapshot,
+            ) {
+                self.record_native(question, text.clone(), Vec::new(), started);
+                if let Some((memory, _)) = snapshot
+                    && let Some(id) = memory.active
+                    && memory
+                        .objective(id)
+                        .is_some_and(|o| crate::objectives::goal::researches_income(&o.draft))
+                    && let Some(ex) = self.exchanges.last_mut()
+                {
+                    ex.presentation.blocks = vec![
+                        Block::text(text),
+                        Block::Action(crate::presentation::Action::OpenObjective(id)),
+                    ];
+                }
+                self.stage_native(draft, model);
+                return true;
+            }
+            if let Some(query)=question.trim().to_lowercase().strip_prefix("codex "){
+                let rows=crate::archive::lookup(Some(model),query.trim_matches(['?',' ']));
+                self.record_native(question,if rows.is_empty(){"No matching local evidence.".into()}else{rows.join("\n")},Vec::new(),started);
+                return true;
+            }
+            if !crate::refit::Order::integrated_request(&question.to_ascii_lowercase()) && let Some((text,draft))=crate::refit::answer(question,model){
+                self.record_native(question,text,Vec::new(),started);
+                self.stage_native(draft, model);
+                return true;
+            }
+        }
+        if within_limit && verified && let Some((text, draft)) = crate::ai_tools::engineering::proposal(
+            question, AssessmentEvidence::capture(model, live),
+        ) {
+            self.record_native(question, text, Vec::new(), started);
+            self.traders = draft.as_ref().map(|_| super::traders::Lookup::Start);
+            self.stage_native(draft, model);
+            return true;
+        }
+        let query = question.trim().trim_end_matches(['?', '.', '!']).to_ascii_lowercase();
+        let words = query.split_whitespace().collect::<Vec<_>>();
+        let has = |options: &[&str]| words.iter().any(|w| options.contains(w));
+        let positive = within_limit && !has(&["no", "not", "don't", "never", "cancel", "without"]);
+        if verified && positive && has(&["sell", "redeem", "nearby", "nearest", "where", "closest"])
+            && (query.contains("vista genomics")
+                || has(&["biological", "organic", "exobiology", "bio"]) && has(&["data", "samples"]))
+        {
+            let Some(radius) = vista_radius(&words) else {
+                self.record_native(question, format!("Please clarify “{question}”. I can check held samples and Vista stations within a radius of up to 50 ly. I cannot verify all the requested conditions."), Vec::new(), started);
+                return true;
+            };
+            let options = crate::objectives::opportunities::vista_options(
+                AssessmentEvidence::capture(model, live).with_searches(searches), radius, has(&["nearest", "closest"]));
+            let answer = if options.is_empty() {
+                format!("No verified pairing of held samples and Vista services within {radius} ly. Check Exobiology inventory and refresh station data in Navigation.")
+            } else {
+                format!("Vista alternatives for held data within {radius} ly straight-line. Verify access before departure.\n{}", options.join("\n"))
+            };
+            self.record_native(question, answer, Vec::new(), started);
+            return true;
+        }
+        if verified && within_limit && has(&["replan","recalculate","revise"]) && has(&["expedition","itinerary","objective","mission"]) {
+            use crate::objectives::{assessment::{assess,AssessmentResult,Selection},plan::PlanInput};
+            let evidence=AssessmentEvidence::capture(model,live).with_searches(searches);
+            let mut lines=vec!["Reassessment for review. No objective or mission was changed.".to_owned()];
+            if words.iter().any(|w|!matches!(*w,"replan"|"recalculate"|"revise"|"my"|"the"|"current"|"active"|"expedition"|"itinerary"|"objective"|"mission"|"please"|"now")) {
+                lines.push(format!("I cannot safely apply the extra conditions in “{question}”. Review the revised constraints before replacing the plan."));
+            } else if let (Some((memory,_)),AssessmentResult::Assessed(check))=(snapshot,assess(snapshot,Selection::Active,evidence)){
+                let id=check.objective.id;
+                lines.push(check.objective.draft.title.clone());
+                if let Some(order)=&check.objective.draft.fitting {
+                    lines.push(model.active().and_then(|g|order.itinerary(g)).unwrap_or_else(||order.requirements()));
+                }else if let Some(recovery)=memory.mission_recovery(id) {
+                    lines.extend(recovery.lines());
+                }else if memory.has_current_mission(id){
+                    lines.push("No verified replacement for the accepted mission. Check its progress in Objectives.".into());
+                }else if let Some(mission)=PlanInput::mission_for(&check,evidence) {
+                    lines.extend(mission.ranked_opportunities().into_iter().take(3).map(|o|format!("{} {}",o.line(),mission.comparison_line(o))));
+                    if lines.len()==2 {lines.push("No ranked option has sufficient evidence yet.".into());}
+                    else {lines.push("Open Dashboard → Compare candidates to inspect costs and travel assumptions. Choose a candidate there for approval. Estimates exclude unverified costs.".into());}
+                } else { lines.push("Current evidence does not support a new route or earnings comparison.".into()); }
+            } else { lines.push("No verified active objective is available.".into()); }
+            self.record_native(question,lines.join("\n"),Vec::new(),started);
+            return true;
+        }
+        let fact = within_limit.then(||classify(question)).flatten();
         let memory_intent = if fact == Some(Fact::Objective) {
             Some(memory::Intent::Active)
         } else if fact.is_none() && within_limit {
@@ -96,12 +248,19 @@ impl AssistantService {
             return true;
         }
         if verified && within_limit
-            && let Ok(draft) = crate::objectives::goal::interpret(question)
-            && draft.criterion == crate::objectives::Criterion::OngoingIncome
+            && let Some(draft) = crate::objectives::goal::work_order(question)
+            && matches!(draft.criterion, crate::objectives::Criterion::Manual(_))
+            && draft.validate().is_ok()
+        {
+            self.record_native(question, "Review delivery quantity and destination. Report verified delivered tonnes manually. Your active objective stays unchanged until approval.".into(), Vec::new(), started);
+            self.stage_native(Some(draft), model);
+            return true;
+        }
+        if verified && within_limit && let Some(draft) = income_command(question)
         {
             if snapshot.is_some_and(|(memory, _)| memory.active
                 .and_then(|id| memory.objective(id))
-                .is_some_and(|goal| goal.draft == draft))
+                .is_some_and(|goal| crate::objectives::goal::same_income_goal(&goal.draft, &draft)))
             {
                 let (answer, evidence, anchor) = memory::answer(
                     memory::Intent::Active, self.native_memory.as_ref(), true, snapshot,
@@ -110,8 +269,8 @@ impl AssistantService {
                 self.record_native(question, answer, evidence, started);
                 self.native_memory = Some(anchor);
             } else {
-                self.record_native(question, "Review the ongoing income objective to start scoped research. Your current objective stays active until you choose to activate this one.".into(), Vec::new(), started);
-                self.objective_offer = Some((crate::objectives::ObjectiveOffer { draft }, started + super::ROUTE_CONFIRMATION_WINDOW, true));
+                self.record_native(question, "Review the income objective to start scoped research. Your current objective stays active until you choose to activate this one.".into(), Vec::new(), started);
+                self.stage_native(Some(draft), model);
             }
             return true;
         }
@@ -194,6 +353,15 @@ impl AssistantService {
                     native_evidence.push("The selected game records have no confirmed credit balance.".into());
                     "I don't have a recorded credit balance for you.".into()
                 };
+                if let Some(Block::Card {body, ..}) = &mut card
+                    && !state.session.start.is_zero() && state.journal_login_in_session && state.session.start >= session_start {
+                    let flow = state.cash_flow();
+                    body.push(Block::text(format!("Session ledger movement {} · Operating costs {}. Held assets are separate.",
+                        crate::widgets::credits(flow.movement), crate::widgets::credits(flow.operating()))));
+                    if let Some(diff) = flow.unexplained.filter(|n| *n != 0) {
+                        body.push(Block::text(format!("Unexplained difference {}.", crate::widgets::credits(diff))));
+                    }
+                }
                 blocks.push(Block::text(answer.clone()));
                 blocks.extend(card);
                 answers.push(answer);
@@ -202,7 +370,9 @@ impl AssistantService {
                 let location = &state.location;
                 let at = location.last_arrival;
                 let mut card = None;
-                let answer = if location.system.is_empty() || at.is_zero() {
+                let answer = if let Some(record) = self.sending.iter().find(|r| r.name == "Current system") {
+                    record.line()
+                } else if location.system.is_empty() || at.is_zero() {
                     native_evidence.push("The journal has no recorded arrival or location.".into());
                     "I don't know your current system yet.".into()
                 } else {
@@ -243,7 +413,7 @@ impl AssistantService {
         }
     }
 
-    pub(super) fn record_native(&mut self, question: &str, answer: String, native_evidence: Vec<String>, started: Instant) {
+    pub(crate) fn record_native(&mut self, question: &str, answer: String, native_evidence: Vec<String>, started: Instant) {
         self.prepare_exchange();
         self.exchanges.push(Exchange {
             question: question.trim().into(),
@@ -296,6 +466,177 @@ pub(super) fn ordinal(word: &str) -> Option<usize> {
 
 pub(super) fn is_fleet_roster(question: &str) -> bool {
     classify(question) == Some(Fact::Fleet)
+}
+
+fn mining_fleet(question: &str, gs: &nexus_model::GameState) -> Option<String> {
+    use super::research::MiningEquipment;
+    let q = question.trim().trim_end_matches(['?', '.']).to_lowercase();
+    let improve = q
+        .strip_prefix("how can i improve my ")
+        .or_else(|| q.strip_prefix("how do i improve my "));
+    if improve.is_none()
+        && !matches!(
+            q.as_str(),
+            "what is the best ship i own for platinum mining"
+                | "what's the best ship i own for platinum mining"
+                | "which of my ships is best for platinum mining"
+                | "which of my ships is best for mining"
+                | "what is my best mining ship"
+        )
+    {
+        return None;
+    }
+    let current = |at: Timestamp| !at.is_zero() && at >= gs.cmdr.last_login && at <= gs.last_event;
+    let cargo = &gs.inventory.cargo;
+    let occupied = current(cargo.updated).then(|| cargo.total()).filter(|n| *n >= 0);
+    let funds = gs
+        .trade_capital()
+        .filter(|_| current(gs.history.credit_observed_at));
+    let market = gs
+        .location
+        .station
+        .as_ref()
+        .filter(|s| gs.location.docked && s.market_id != 0)
+        .map(|s| s.market_id);
+    let mut ships = Vec::new();
+    for s in gs.fleet.ships.values() {
+        if let Some(target) = improve {
+            let alias = target.replace('-', " ");
+            if !s.name.eq_ignore_ascii_case(target)
+                && !s.type_name.eq_ignore_ascii_case(target)
+                && !(alias == "type 11" && s.ship_type.eq_ignore_ascii_case("lakonminer"))
+                && !(target == "current ship" && gs.fleet.current_ship_id == Some(s.id))
+            {
+                continue;
+            }
+        }
+        let fit = MiningEquipment::for_ship(s);
+        let (laser, support) = fit.laser_score();
+        let aboard = gs.aboard() == Some(s.id);
+        let transit = s.location.in_transit_at(Timestamp::now());
+        let local = aboard
+            || (!transit
+                && market.is_some()
+                && s.location.market_id == market
+                && s.location
+                    .system
+                    .as_ref()
+                    .is_none_or(|n| n.eq_ignore_ascii_case(&gs.location.system)));
+        let known = !s.loadout_ts.is_zero()
+            && s.loadout_ts <= gs.last_event
+            && !s.modules.is_empty()
+            && (!aboard || current(s.loadout_ts) && !gs.awaiting_loadout);
+        let free = occupied
+            .filter(|_| known)
+            .map(|n| i64::from(s.cargo_capacity) - n);
+        let covered = funds.filter(|_| s.rebuy > 0).map(|n| n >= s.rebuy);
+        let usable = known && laser && free.is_some_and(|n| n > 0) && covered != Some(false) && !transit;
+        let key = (
+            usable,
+            known && laser,
+            local,
+            support,
+            covered == Some(true),
+            free,
+            aboard,
+            std::cmp::Reverse(s.id),
+        );
+        let position = if aboard {
+            "aboard"
+        } else if transit {
+            "transfer pending"
+        } else if local {
+            "same station, switch and verify cargo"
+        } else {
+            "verify travel or transfer"
+        };
+        let space = free.map_or_else(
+            || "hold unverified".into(),
+            |n| {
+                if n < 0 {
+                    format!("cargo exceeds capacity by {} t", -n)
+                } else {
+                    format!("{n} t free after transfer")
+                }
+            },
+        );
+        let reserve = covered.map_or_else(
+            || "rebuy coverage unknown".into(),
+            |ok| {
+                format!(
+                    "{} Cr rebuy {}",
+                    nexus_data::names::group_unsigned(s.rebuy as u64),
+                    if ok { "covered" } else { "shortfall" }
+                )
+            },
+        );
+        let equipment = if known {
+            fit.methods()
+        } else {
+            "refresh Loadout in Outfitting".into()
+        };
+        let mut row = format!(
+            "{} · {position} · {}. {equipment}. {space}, {reserve}.",
+            ship_label(s),
+            ship_location(gs, s, Timestamp::now())
+        );
+        if known {
+            let mods = s
+                .modules
+                .iter()
+                .filter_map(|m| {
+                    let e = m.engineering.as_ref()?;
+                    Some(format!(
+                        "{} G{}",
+                        nexus_data::engineering::blueprint_name(&m.item, &e.blueprint),
+                        e.level
+                    ))
+                })
+                .take(4)
+                .collect::<Vec<_>>();
+            if !mods.is_empty() {
+                row.push_str(&format!(" Installed · {}.", mods.join(", ")));
+            }
+            if improve.is_some() {
+                if laser && support == 2 {
+                    row.push_str(" Keep the mining tools. Check sustained distributor recharge and laden range before changing modules.");
+                } else if s.ship_type.eq_ignore_ascii_case("lakonminer") || laser {
+                    for need in fit.gaps() {
+                        row.push_str(&format!(
+                            " Check {need} power, health and storage before sourcing."
+                        ));
+                    }
+                } else {
+                    row.push_str(" Specify a refit goal such as laden range, cargo or boost for a projected comparison.");
+                }
+            }
+        }
+        ships.push((key, row));
+    }
+    if ships.is_empty() {
+        return Some(
+            "No matching owned ship is recorded. Refresh Stored Ships and Loadout before comparing fits."
+                .into(),
+        );
+    }
+    ships.sort_by_key(|s| std::cmp::Reverse(s.0));
+    let headline = if improve.is_some() {
+        "Recorded fit and upgrade checks"
+    } else if ships[0].0.0 {
+        "Best recorded laser fit first · local access, limpet support, rebuy and free capacity"
+    } else {
+        "No verified usable laser fit. Check equipment, cargo and rebuy."
+    };
+    Some(format!(
+        "{headline}\n{}\nStored fits are conditional. Verify equipment after boarding and reserve space for limpets. Yield and transfer costs remain unverified.",
+        ships
+            .into_iter()
+            .take(5)
+            .enumerate()
+            .map(|(i, (_, row))| format!("{}. {row}", i + 1))
+            .collect::<Vec<_>>()
+            .join("\n")
+    ))
 }
 
 fn fleet_roster(state: &nexus_model::GameState, roster: &mut Vec<u64>) -> String {
@@ -390,6 +731,90 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn comparison_respects_duration_exclusions_and_explicit_review() {
+        let model=model_with_evidence(Some(1_000_000),true);
+        let mut svc=AssistantService::default();
+        svc.sync_scope(&AiSettings::default(),&model);
+        let read=native_answer(&mut svc,&model,"Compare mining and trading by net credits per hour within 2 hours",None);
+        assert!(read.contains("Mining") && read.contains("Market") && !read.contains("Combat"),"{read}");
+        assert!(svc.objective_offer.is_none());
+    }
+
+    #[test]
+    fn proposal_continuity_comparison_clarification() {
+        let model = model_with_evidence(Some(1_000_000), true);
+        let mut svc = AssistantService::default();
+        svc.sync_scope(&AiSettings::default(), &model);
+        let proposed = native_answer(
+            &mut svc,
+            &model,
+            "Compare income without combat within 90 minutes and propose a mission",
+            None,
+        );
+        assert!(
+            !proposed.contains("Combat →") && proposed.contains("approve a mission"),
+            "{proposed}"
+        );
+        assert!(
+            svc.objective_offer
+                .as_ref()
+                .unwrap()
+                .offer
+                .draft
+                .constraints
+                .contains("90 minutes")
+        );
+        let blocked = native_answer(
+            &mut svc,
+            &model,
+            "Compare trading with 400 tonnes and propose a mission",
+            None,
+        );
+        assert!(
+            blocked.contains("Clarify")
+                && svc
+                    .objective_offer
+                    .as_ref()
+                    .unwrap()
+                    .offer
+                    .draft
+                    .constraints
+                    .contains("90 minutes")
+        );
+    }
+
+    #[test]
+    fn same_second_equipment_change_requires_a_following_loadout() {
+        let mut model=model_with_evidence(None,true);
+        let load=r#"{"timestamp":"2026-01-02T10:02:00Z","event":"Loadout","Ship":"python","ShipID":12,"Modules":[]}"#;
+        replay_line(&mut model,load);
+        replay_line(&mut model,r#"{"timestamp":"2026-01-02T10:02:00Z","event":"ModuleBuy","ShipID":12,"BuyPrice":500}"#);
+        assert!(model.active().unwrap().awaiting_loadout);
+        replay_line(&mut model,load);
+        assert!(!model.active().unwrap().awaiting_loadout);
+    }
+
+    #[test]
+    fn mining_fleet_uses_equipment_and_verifies_rebuy() {
+        let mut model=model_with_evidence(Some(1_000_000),true);
+        replay_line(&mut model,r#"{"timestamp":"2026-01-02T10:02:00Z","event":"Loadout","Ship":"lakonminer","ShipName":"Miner","ShipID":7,"Rebuy":300,"CargoCapacity":40,"Modules":[{"Slot":"SmallHardpoint1","Item":"Hpt_MiningLaser_Fixed_Small","On":true,"Health":1.0},{"Slot":"Slot01","Item":"Int_Refinery_Size2_Class1","On":true,"Health":1.0}]}"#);
+        let gs=model.active_mut().unwrap();
+        gs.inventory.cargo.updated=gs.last_event;
+        let mut large=gs.fleet.current().unwrap().clone();
+        large.id=8;
+        large.modules.clear();
+        large.cargo_capacity=300;
+        large.name="Freighter".into();
+        gs.fleet.ships.insert(8,large);
+        let question="What is the best ship I own for platinum mining?";
+        let text=mining_fleet(question,gs).unwrap();
+        assert!(text.contains("40 t free") && text.find("ID 7")<text.find("ID 8"),"{text}");
+        assert!(mining_fleet("How can I improve my Type-11?",gs).unwrap().contains("prospector"));
+        gs.fleet.ships.get_mut(&7).unwrap().rebuy=2_000_000;
+        assert!(mining_fleet(question,gs).unwrap().contains("shortfall"));
+    }
+
+    #[test]
     fn native_dispatch_fleet_tracks_displayed_order_and_resets_scope() {
         use nexus_model::fleet::Ship;
         let mut model = model_with_evidence(None, false);
@@ -449,6 +874,13 @@ pub(super) mod tests {
         let mut svc = AssistantService::default();
         svc.sync_scope(&settings, &model);
         let mut memory = Memory::default();
+        let replan = native_answer(&mut svc, &model, "Replan my active objective", Some(&memory));
+        assert!(replan.contains("No objective or mission was changed") && replan.contains("No verified active objective"));
+        let bounded = native_answer(&mut svc, &model, "Where can I sell my biological data within 7.5 ly?", Some(&memory));
+        assert!(bounded.contains("within 7.5 ly"));
+        for q in ["Nearest Vista Genomics within 80ly", "Sell my biological data within 10ly and 5 minutes", "Nearest Vista Genomics within 2ly within 3ly"] {
+            assert!(native_answer(&mut svc, &model, q, Some(&memory)).contains("Please clarify"));
+        }
         let question = "What is my active objective?";
         assert!(native_answer(&mut svc, &model, question, None).contains("can't verify"));
         assert!(native_answer(&mut svc, &model, question, Some(&memory)).contains("no active objective"));

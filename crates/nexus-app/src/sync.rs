@@ -13,6 +13,38 @@ use std::path::Path;
 use std::sync::Arc;
 
 mod policy;
+pub(crate) fn recover(profile: &Path) -> anyhow::Result<()> {
+    use anyhow::{Context, ensure};
+    use std::io::BufRead;
+    use sha2::{Digest, Sha256};
+    ensure!(!crate::launch::local_only() && std::env::var_os(crate::launch::DATA_HOME).is_none());
+    let file = profile.join("settings.json");
+    let digest = || std::fs::read(&file).map(Sha256::digest).ok();
+    let before = digest().context("settings")?;
+    let (mut settings, problem) = crate::settings::Settings::load(profile);
+    ensure!(problem.is_none() && settings.journal_dir.is_none());
+    let dir = nexus_journal::default_journal_dir().context("journal")?.canonicalize()?;
+    let files = nexus_journal::list_journal_files(&dir)?;
+    let mut identity = None;
+    for journal in files.iter().rev() {
+        ensure!(journal.path.symlink_metadata()?.is_file());
+        for line in std::io::BufReader::new(std::fs::File::open(&journal.path)?).lines() {
+            let line = line?;
+            let Some(ev) = nexus_uplink::json::parse_object(&line) else { continue };
+            if ev.get("event").and_then(serde_json::Value::as_str) == Some("LoadGame") {
+                let value = |k: &str| ev.get(k).and_then(serde_json::Value::as_str).map(str::to_owned);
+                identity = Some((value("FID").context("FID")?,value("Commander").context("commander")?));
+            }
+        }
+        if identity.is_some() { break }
+    }
+    let (fid, owner) = identity.context("identity")?;
+    ensure!(fid.strip_prefix('F').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())));
+    settings.accounts.bind_sharing(Some((&fid,dir.to_str().context("source")?)),false);
+    let cfg = config(&settings.accounts);
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
+    rt.block_on(nexus_uplink::service::history::recover(profile,&dir,&fid,&owner,cfg,|| digest()==Some(before)))
+}
 use policy::config_with;
 pub(crate) use policy::{Approval, UploadService, UploadState};
 
@@ -30,15 +62,26 @@ struct Attachment {
     id: u64,
     scope: u64,
     observed: Option<(u64, u64)>,
+    revoked: bool,
 }
 
 impl SyncService {
     pub fn start(core: &Core, acc: &Accounts, data_dir: &Path, rt: &tokio::runtime::Handle) -> SyncService {
-        if crate::launch::isolated() || !UploadService::ALL.iter().any(|service| service.approval() == Approval::Approved) {
+        Self::start_with(core, acc, crate::launch::isolated(), UploadService::approval, |cfg| Uplink::new(cfg, data_dir, rt))
+    }
+
+    fn start_with(
+        core: &Core,
+        acc: &Accounts,
+        isolated: bool,
+        approval: impl Fn(UploadService) -> Approval,
+        create: impl FnOnce(UplinkConfig) -> Uplink,
+    ) -> Self {
+        if isolated || !UploadService::ALL.iter().any(|service| approval(*service) == Approval::Approved) {
             return Self::disabled();
         }
-        let cfg = config(acc);
-        let uplink = Arc::new(Uplink::new(cfg.clone(), data_dir, rt));
+        let cfg = config_with(acc, approval);
+        let uplink = Arc::new(create(cfg.clone()));
         let inara_due = inara_snapshot_due(&UplinkConfig::default(), &cfg);
         let mut sync = SyncService { uplink: Some(uplink), applied: cfg, inara_due: None, attachment: Default::default() };
         sync.attach(core);
@@ -94,10 +137,21 @@ impl SyncService {
                 let mut a = active.lock();
                 if a.id == owner && a.observed != Some(current) && a.observed.replace(current).is_some() {
                     a.scope = a.scope.wrapping_add(1);
+                    a.revoked = true;
+                    uplink.set_config(UplinkConfig::default());
                     uplink.source_changed();
                 }
             });
             forward(core.subscribe(), u.clone(), self.attachment.clone(), owner);
+        }
+    }
+
+    pub fn clear_revoked(&mut self, acc: &mut Accounts) {
+        if std::mem::take(&mut self.attachment.lock().revoked) {
+            acc.upload_consent.fill(false);
+            acc.inara_profile_consent = false;
+            self.inara_due = None;
+            self.applied = UplinkConfig::default();
         }
     }
 
@@ -107,12 +161,74 @@ impl SyncService {
         let cfg = config(acc);
         if cfg != self.applied {
             let active = self.attachment.lock();
+            if active.revoked {
+                return;
+            }
             let previous_key = snapshot_key(&self.applied);
             let retained = self.inara_due == Some(active.scope) && previous_key.is_some() && previous_key == snapshot_key(&cfg);
             self.inara_due = (retained || inara_snapshot_due(&self.applied, &cfg)).then_some(active.scope);
             u.set_config(cfg.clone());
             self.applied = cfg;
         }
+    }
+
+    pub fn reporting(&self) -> Option<&Uplink> { self.uplink.as_deref() }
+    pub fn receipts(&self, service: UploadService, owner: &str, at: Option<i64>) -> Vec<String> {
+        self.uplink.as_ref().map(|u| u.receipts(service.name(), owner, at)).unwrap_or_default()
+    }
+
+    pub fn reporting_answer(&self, question: &str, owner: &str, acc: &Accounts, live: bool, version: Option<&str>) -> Option<String> {
+        let q = question.to_lowercase();
+        let providers: Vec<_> = UploadService::ALL.into_iter().filter(|s| q.contains(&s.name().to_lowercase())).collect();
+        if !q.contains("reporting status")
+            && !q.contains("upload status")
+            && !q.contains("transmission history")
+            && (providers.is_empty()
+                || !["upload", "sent", "submit", "reported", "accepted", "transmit", "receipt", "status", "sync", "reporting", "rejected"]
+                    .iter()
+                    .any(|w| q.contains(w)))
+        {
+            return None;
+        }
+        let at =
+            question.split_whitespace().find_map(|w| nexus_journal::Timestamp::parse(w.trim_end_matches(['?', '.', ','])).map(|t| t.0));
+        let snapshot = self.status();
+        let mut lines=vec!["Local reporting evidence. Only a matching individual acceptance confirms a submission. Missing receipts prove neither successful delivery nor historical failure. Filter with an ISO UTC timestamp.".to_owned()];
+        for s in UploadService::ALL {
+            if !providers.is_empty() && !providers.contains(&s) {
+                continue;
+            }
+            let t = s.transport(&snapshot);
+            lines.push(format!("{} | {}", s.name(), s.capability()));
+            let report = s.reporting_status(acc, live, crate::launch::local_only(), t, version);
+            if s == UploadService::Eddn {
+                lines.push(report.mode.discovery_answer().into());
+                lines.push("Incoming EDDN reception is separate from uploading your discoveries. An enabled preference does not establish authorization, scoped consent or delivery.".into());
+            }
+            if !report.restrictions.is_empty() {
+                lines.push(format!("{}: {}", s.name(), report.restrictions.join(" ")));
+            }
+            lines.push(format!(
+                "{} | {} | {} queued, {} failed{}",
+                s.name(),
+                crate::pages::accounts::upload_label(report.primary).0,
+                t.queued,
+                t.failed,
+                if t.paused.is_some() { " | suspended" } else { "" }
+            ));
+            if t.transmitting {
+                lines.push("Transmitting now".into());
+            }
+            if let Some(stamp) = t.last_success {
+                lines.push(format!("Service-wide acknowledgement {}", stamp.to_iso()));
+            }
+            let receipts = self.receipts(s, owner, at);
+            if receipts.is_empty() {
+                lines.push("No matching retained receipt.".into());
+            }
+            lines.extend(receipts);
+        }
+        Some(lines.join("\n"))
     }
 
     pub fn status(&self) -> UplinkStatus {
@@ -175,13 +291,19 @@ fn forward(rx: Receiver<LiveMsg>, uplink: Arc<Uplink>, attachment: Arc<parking_l
             let context = match &msg {
                 LiveMsg::Event(_, c) | LiveMsg::Companion(_, c) => c,
             };
-            if active.observed != Some((context.source_generation, context.commander_generation)) { continue; }
+            if active.revoked
+                || context.fid.trim().is_empty()
+                || context.cmdr.trim().is_empty()
+                || active.observed != Some((context.source_generation, context.commander_generation))
+            {
+                continue;
+            }
             match msg {
                 LiveMsg::Event(e, c) => {
                     if let Some(at) = c.observed_at { uplink.on_event_at(&e, &upload_context(&c), at); }
                 }
                 LiveMsg::Companion(cmp, c) => {
-                    if let Some(at) = c.observed_at { uplink.on_companion_at(&cmp, &upload_context(&c), at); }
+                    if let Some(at) = c.observed_at { uplink.on_companion_at(&cmp, &companion_context(&c, &cmp), at); }
                 }
             }
         }
@@ -189,6 +311,33 @@ fn forward(rx: Receiver<LiveMsg>, uplink: Arc<Uplink>, attachment: Arc<parking_l
     if let Err(e) = spawned {
         tracing::error!("sync: cannot start the forwarding thread: {e}");
     }
+}
+
+// Companion files can arrive later than their journal announcement. Never lend
+// an older observation the system or station we have since travelled to.
+fn companion_context(c: &EventContext, file: &nexus_journal::Companion) -> UploadContext {
+    use nexus_journal::Companion;
+    let mut ctx = upload_context(c);
+    let market = match file {
+        Companion::Market(m, _) => Some(m.market_id),
+        Companion::Outfitting(m, _) => Some(m.market_id),
+        Companion::Shipyard(m, _) => Some(m.market_id),
+        Companion::FCMaterials(m, _) => Some(m.market_id),
+        _ => None,
+    };
+    let at = file.timestamp();
+    let same_system = c.system_since.is_some_and(|start| at >= start)
+        && market.is_none_or(|id| Some(id) == c.market_id);
+    if !same_system {
+        ctx.system_name.clear();
+        ctx.system_address = 0;
+        ctx.star_pos = None;
+    }
+    if !same_system || c.station_since.is_none_or(|start| at < start) {
+        ctx.market_id = None;
+        ctx.station_name = None;
+    }
+    ctx
 }
 
 fn upload_context(c: &EventContext) -> UploadContext {
@@ -227,9 +376,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn companion_location_respects_arrival_and_docking_times() {
+        use nexus_journal::{Companion, CompanionKind, Timestamp};
+        let file = Companion::parse(CompanionKind::Cargo,
+            r#"{"event":"Cargo","timestamp":"2026-09-05T00:13:30Z","Vessel":"Ship","Inventory":[]}"#).unwrap();
+        let t = file.timestamp();
+        let mut c = EventContext {
+            system_name: "Sol".into(), system_address: 17, star_pos: Some([1., 2., 3.]),
+            station_name: Some("Port".into()), market_id: Some(42),
+            system_since: Some(t), station_since: Some(t), ..Default::default()
+        };
+        assert_eq!(companion_context(&c, &file).market_id, Some(42));
+        c.station_since = Some(Timestamp(t.0 + 2));
+        let before_dock = companion_context(&c, &file);
+        assert!(before_dock.market_id.is_none() && before_dock.station_name.is_none());
+        assert_eq!(before_dock.system_name, "Sol");
+        c.system_since = Some(Timestamp(t.0 + 1));
+        let earlier = companion_context(&c, &file);
+        assert!(earlier.system_name.is_empty() && earlier.system_address == 0 && earlier.star_pos.is_none());
+    }
+
+    #[test]
     fn restored_services_require_fresh_independent_consent() {
         let mut acc: Accounts = serde_json::from_str(r#"{"eddn_upload":true,"edastro_enabled":true,"eddn_consent":true,"inara_profile_consent":true}"#).unwrap();
-        let authorization = |service| if service == UploadService::Eddn { Approval::Approved } else { Approval::OwnerHold };
+        let authorization = |service| if service == UploadService::Eddn { Approval::Approved } else { Approval::ProviderHold };
         assert!(!config_with(&acc, authorization).any_enabled());
         assert!(!acc.inara_profile_consent);
         *UploadService::Eddn.consent(&mut acc) = true;
@@ -242,12 +412,28 @@ mod tests {
     }
 
     #[test]
+    fn durable_grants_are_scoped_and_revocable(){
+        let mut a=Accounts{eddn_upload:true,..Default::default()};
+        a.upload_consent[0]=true;
+        a.bind_sharing(Some(("F","A")),true);
+        let mut b:Accounts=serde_json::from_str(&serde_json::to_string(&a).unwrap()).unwrap();
+        for scope in [("G","A"),("F","B")]{b.bind_sharing(Some(scope),false);assert!(!config(&b).any_enabled());}
+        b.bind_sharing(Some(("F","A")),false);
+        assert!(config(&b).eddn_enabled());
+        assert_eq!(b.active_grants,a.active_grants);
+        b.upload_consent[0]=false;
+        b.bind_sharing(Some(("F","A")),true);
+        b.bind_sharing(Some(("F","A")),false);
+        assert!(!config(&b).any_enabled());
+    }
+
+    #[test]
     fn effective_status_requires_runtime_evidence() {
         use nexus_uplink::ServiceStatus;
         let mut acc = Accounts { edsm_enabled: true, edsm_commander: "Fixture".into(), ..Default::default() };
         let mut transport = ServiceStatus::default();
         let service = UploadService::Edsm;
-        let state = |acc: &Accounts, transport: &ServiceStatus| service.state_with(acc, true, false, Approval::Approved, transport);
+        let state = |acc: &Accounts, transport: &ServiceStatus| service.status_with(acc, true, false, Approval::Approved, transport, None).primary;
         assert_eq!(state(&acc, &transport), UploadState::MissingKey);
         acc.edsm_api_key = "b64:!".into();
         assert_eq!(state(&acc, &transport), UploadState::UnreadableKey);
@@ -262,7 +448,51 @@ mod tests {
         assert_eq!(state(&acc, &transport), UploadState::Active);
         acc.edsm_paused = true;
         assert_eq!(state(&acc, &transport), UploadState::Paused);
-        assert_eq!(service.state_with(&acc, true, true, Approval::Approved, &transport), UploadState::Isolated);
+        assert_eq!(service.status_with(&acc, true, true, Approval::Approved, &transport, None).primary, UploadState::Isolated);
+    }
+
+    #[test]
+    fn reporting_explanation_keeps_simultaneous_holds() {
+        let acc = Accounts::default();
+        for service in UploadService::ALL {
+            let report = service.reporting_status(&acc, false, true, &Default::default(), None);
+            assert_eq!(report.primary, UploadState::Isolated);
+            let reasons = report.restrictions.join(" ");
+            assert!(reasons.contains("local-only") && !reasons.contains("isolated") && reasons.contains("sharing is off") && reasons.contains("No consent"));
+            assert!(!reasons.contains("not qualified"));
+            assert_eq!(reasons.contains("Inara must approve"), service == UploadService::Inara);
+            assert_eq!(reasons.contains("API key missing"), matches!(service, UploadService::Edsm | UploadService::Inara));
+            assert_eq!(reasons.contains("account name missing"), service == UploadService::Edsm);
+        }
+    }
+
+    #[test]
+    fn reporting_explanation_distinguishes_reception_and_delivery() {
+        let acc = Accounts { eddn_upload: true, ..Default::default() };
+        let answer = SyncService::disabled()
+            .reporting_answer("Is EDDN uploading my discoveries?", "Fixture", &acc, false, None)
+            .unwrap();
+        for phrase in ["Gateway acceptance cannot confirm downstream ingestion", "currently blocked", "Incoming EDDN reception is separate", "neither successful delivery nor historical failure",
+                       "preference does not establish authorization", "No live commander session", "No consent", "No matching retained receipt"] {
+            assert!(answer.contains(phrase), "{answer}");
+        }
+        assert!(!answer.contains("sharing is off"));
+    }
+
+    #[test]
+    fn reporting_explanation_follows_qualified_transport() {
+        use nexus_uplink::ServiceStatus;
+        let mut acc = Accounts { eddn_upload: true, ..Default::default() };
+        let service = UploadService::Eddn;
+        *service.consent(&mut acc) = true;
+        let mut t = ServiceStatus { enabled: true, ..Default::default() };
+        let explain = |t: &ServiceStatus, v| service.status_with(&acc, true, false, Approval::Approved, t, v).mode.discovery_answer();
+        assert!(explain(&t, Some("4.0")).contains("eligible for live events"));
+        assert!(explain(&t, Some("4.0 Beta")).contains("Only test schemas"));
+        t.paused = Some("backoff".into());
+        assert!(explain(&t, Some("4.0")).contains("suspended"));
+        t = ServiceStatus::default();
+        assert!(explain(&t, Some("4.0")).contains("blocked"));
     }
 
     #[test]
@@ -275,7 +505,7 @@ mod tests {
     }
 
     #[test]
-    fn production_gate_never_opens_upload_queues() {
+    fn preferences_do_not_enable_uploads() {
         let fixture = std::env::temp_dir().join(format!("gen2-gated-uplink-{}", std::process::id()));
         let core = Core::start(
             Some(fixture.join("journals")), || {}, None, Default::default(), Default::default(),
@@ -284,8 +514,61 @@ mod tests {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let acc = Accounts { eddn_upload: true, edastro_enabled: true, ..Default::default() };
         let sync = SyncService::start(&core, &acc, &fixture, rt.handle());
-        assert!(sync.uplink.is_none() && !sync.any_enabled());
-        assert!(!fixture.join("uplink").exists());
+        assert!(!sync.any_enabled());
+    }
+
+    #[test]
+    fn qualified_startup_to_recording_transport() {
+        let dir = std::env::temp_dir().join(format!("reporting-fixture-{}-{}", std::process::id(), nexus_journal::Timestamp::now().0));
+        let core = Core::start(
+            Some(dir.join("journals")),
+            || {},
+            None,
+            Default::default(),
+            Default::default(),
+            nexus_model::exploration::HIGH_VALUE_THRESHOLD,
+        );
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let mut acc = Accounts { eddn_upload: true, ..Default::default() };
+        *UploadService::Eddn.consent(&mut acc) = true;
+        let wire = nexus_uplink::RecordingTransport::simulated();
+        let allow = |s| if s == UploadService::Eddn { Approval::Approved } else { Approval::ProviderHold };
+        assert!(!SyncService::start_with(&core, &acc, true, allow, |_| panic!()).any_enabled());
+        let sync = SyncService::start_with(&core, &acc, false, allow, |cfg| Uplink::with_transport(cfg, &dir, rt.handle(), wire.clone()));
+        let u = sync.uplink.as_ref().unwrap();
+        assert!(!u.config().eddn_force_test());
+        let now = nexus_journal::Timestamp::now();
+        let line=serde_json::json!({"timestamp":now.to_iso(),"event":"Scan","BodyID":6,"BodyName":"Fixture A 3","PlanetClass":"Earthlike body","ScanType":"Detailed","WasDiscovered":false,"WasMapped":false,"StarSystem":"Fixture","SystemAddress":12345,"StarPos":[1.,2.,3.]}).to_string();
+        let raw = RawEvent::new(&line, LineSource::default()).unwrap();
+        let event = nexus_journal::Event::parse(&raw.name, &raw.line).unwrap();
+        let ctx = EventContext {
+            fid: "F123".into(),
+            observed_at: Some(std::time::Instant::now()),
+            source_generation: 1,
+            commander_generation: 1,
+            cmdr: "Fixture".into(),
+            game_version: "4.5.0.2".into(),
+            game_build: "fixture".into(),
+            system_name: "Fixture".into(),
+            system_address: 12345,
+            ..Default::default()
+        };
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let attachment = Arc::new(parking_lot::Mutex::new(Attachment { observed: Some((1, 1)), ..Default::default() }));
+        forward(rx, u.clone(), attachment, 0);
+        let msg = LiveMsg::Event(nexus_journal::LiveEvent { raw, event, live: true }, ctx);
+        tx.send(msg).unwrap();
+        for _ in 0..100 {
+            if u.status().eddn.sent > 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(u.status().eddn.sent, 1);
+        assert_eq!(wire.requests_to("eddn.edcd.io").len(), 1);
+        let answer = sync.reporting_answer("EDDN upload status", "Fixture", &acc, true, Some("4.0")).unwrap();
+        assert!(answer.contains("gateway accepted"));
+        assert!(!sync.reporting_answer("EDDN upload status", "Other", &acc, true, Some("4.0")).unwrap().contains("gateway accepted"));
     }
 
     #[test]

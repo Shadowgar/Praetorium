@@ -199,32 +199,35 @@ impl Api {
             .send()
             .await
             .map_err(|_| Error::Network)?;
-        match res.status().as_u16() {
+        let status = res.status().as_u16();
+        let renewal = previous.is_some();
+        match status {
             200 => {}
-            400 => {
+            400 | 401 => {
                 #[derive(Deserialize)]
                 struct OAuthError {
                     error: String,
                 }
-                let revoked = decode::<OAuthError>(res, MAX_TOKEN)
-                    .await
-                    .is_ok_and(|message| message.error == "invalid_grant");
-                return Err(if revoked {
-                    Error::AuthorizationExpired
-                } else {
-                    Error::AuthorizationRejected
-                });
+                let failure = decode::<OAuthError>(res, MAX_TOKEN).await;
+                let (class, issue) = match failure.as_ref().map(|e| e.error.as_str()) {
+                    Ok("invalid_grant") => ("invalid_grant", Error::AuthorizationExpired),
+                    Ok("invalid_client" | "unauthorized_client") => ("client_refused", Error::AuthorizationRejected),
+                    Ok("invalid_scope") => ("scope_refused", Error::Permissions),
+                    Ok("server_error" | "temporarily_unavailable") => ("service", Error::Provider),
+                    _ => (if failure.is_ok() { "other_oauth" } else { "non_oauth" },
+                        if renewal && status == 401 { Error::RenewalUnauthorized } else if renewal { Error::Provider } else { Error::AuthorizationRejected }),
+                };
+                tracing::warn!(status, renewal, class, "Frontier token refusal");
+                return Err(issue);
             }
-            401 => {
-                return Err(if previous.is_some() {
-                    Error::AuthorizationExpired
-                } else {
-                    Error::AuthorizationRejected
-                });
+            _ => {
+                tracing::warn!(status, renewal, "Frontier token HTTP failure");
+                return Err(response_error(&res));
             }
-            _ => return Err(response_error(&res)),
         }
-        let mut wire: Token = decode(res, MAX_TOKEN).await?;
+        let mut wire: Token = decode(res, MAX_TOKEN).await.inspect_err(|issue| {
+            tracing::warn!(status, renewal, ?issue, "Frontier token response");
+        })?;
         if wire.scope.as_ref().is_some_and(|raw| {
             let scopes: Vec<_> = raw.split_ascii_whitespace().collect();
             !scopes.contains(&"auth")
@@ -271,8 +274,7 @@ impl Api {
             .map_err(|_| Error::Network)?;
         match res.status().as_u16() {
             200 => {}
-            401 if session.expires <= Instant::now() => return Err(Error::RefreshRequired),
-            401 => return Err(Error::AuthorizationExpired),
+            401 => return Err(Error::RefreshRequired),
             _ => return Err(response_error(&res)),
         }
         let identity: Identity = decode(res, MAX_TOKEN).await?;
@@ -304,7 +306,9 @@ impl Api {
             .header(header::ACCEPT, "application/json");
         let res = request.send().await.map_err(|_| Error::Network)?;
         if res.status().as_u16() != 200 {
-            return Err(response_error(&res));
+            let issue = response_error(&res);
+            tracing::info!(?endpoint, status = res.status().as_u16(), ?issue, "Frontier snapshot status");
+            return Err(issue);
         }
         let source_time = res
             .headers()
@@ -353,7 +357,9 @@ fn response_error(response: &Response) -> Error {
         206 => Error::Incomplete,
         401 => Error::RefreshRequired,
         403 => Error::Permissions,
-        404 | 405 | 410 | 501 => Error::Unavailable,
+        504 => Error::GatewayTimeout,
+        404 | 410 => Error::Unavailable,
+        405 | 501 => Error::Unsupported,
         418 | 429 | 503 => {
             let seconds = response
                 .headers()

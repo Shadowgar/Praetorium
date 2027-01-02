@@ -24,7 +24,12 @@ pub fn tint(p: Priority) -> Color32 {
     }
 }
 
+pub(crate) fn ship_specific(a: &Alert) -> bool {
+    matches!(a.kind, nexus_model::AlertKind::Navigation | nexus_model::AlertKind::Combat)
+}
+
 pub struct AlertHistory {
+    since_ship_change: usize,
     /// Newest last, each with the moment it came in.
     items: VecDeque<(Alert, Instant)>,
     /// Alerts that came in while the list was closed: the bell's badge.
@@ -44,13 +49,21 @@ impl Default for AlertHistory {
 impl AlertHistory {
     /// An empty history that counts from `since` (the default: now).
     pub fn since(since: Timestamp) -> Self {
-        AlertHistory { items: VecDeque::new(), unseen: 0, open: false, since }
+        AlertHistory { since_ship_change: 0, items: VecDeque::new(), unseen: 0, open: false, since }
+    }
+
+    pub fn ship_changed(&mut self) {
+        self.since_ship_change = 0;
     }
 
     /// Keeps an alert. False for a repeat, the same title and detail as one of the last few within 20 seconds: it
     /// isn't kept, nor shown as a banner again.
     pub fn push(&mut self, a: &Alert) -> bool {
-        let repeat = self.items.iter().rev().take(4).any(|(b, at)| b.title == a.title && b.detail == a.detail && at.elapsed() < Duration::from_secs(20));
+        let recent = if ship_specific(a) { self.since_ship_change.min(4) } else { 4 };
+        let repeat = self.items.iter().rev().take(recent).any(|(b, at)| {
+            b.kind == a.kind && b.priority == a.priority && b.title == a.title
+                && b.detail == a.detail && at.elapsed() < Duration::from_secs(20)
+        });
         if repeat {
             return false;
         }
@@ -58,6 +71,7 @@ impl AlertHistory {
             self.items.pop_front();
         }
         self.items.push_back((a.clone(), Instant::now()));
+        self.since_ship_change = (self.since_ship_change + 1).min(KEEP);
         if !self.open {
             self.unseen += 1;
         }
@@ -85,7 +99,7 @@ impl AlertHistory {
     pub fn show(&mut self, bell: &egui::Response) {
         let ctx = bell.ctx.clone();
         let max_h = (ctx.content_rect().height() * 0.62).clamp(160.0, 620.0);
-        let frame = widgets::popover_frame(&ctx.style_of(egui::Theme::Dark));
+        let frame = widgets::popover_frame(&ctx.style_of(ctx.theme()));
         let (items, since) = (&self.items, self.since);
         let mut clear = false;
         egui::Popup::from_response(bell)
@@ -108,9 +122,9 @@ impl AlertHistory {
                 });
                 let started = since.to_local_string("%H:%M");
                 let note = if items.len() >= KEEP {
-                    format!("Since Praetorium started at {started}, newest first: the last {KEEP}.")
+                    format!("Since the current alert log began at {started}, newest first: the last {KEEP}.")
                 } else {
-                    format!("Since Praetorium started at {started}, newest first.")
+                    format!("Since the current alert log began at {started}, newest first.")
                 };
                 ui.add(egui::Label::new(RichText::new(note).size(size::FOOTNOTE).color(pal::dim())).wrap());
                 ui.add_space(6.0);
@@ -170,6 +184,32 @@ mod tests {
 
     fn alert(title: &str) -> Alert {
         Alert::new(Timestamp::now(), AlertKind::Navigation, Priority::High, title).detail("12.5 t remaining")
+    }
+
+    #[test]
+    fn repeated_text_cannot_suppress_escalation_or_another_kind() {
+        let mut h = AlertHistory::default();
+        let mut warning = alert("Fuel low");
+        assert!(h.push(&warning));
+        warning.priority = Priority::Critical;
+        assert!(h.push(&warning));
+        assert!(!h.push(&warning));
+        warning.kind = AlertKind::Carrier;
+        assert!(h.push(&warning));
+        assert_eq!(h.unseen(), 3);
+    }
+
+    #[test]
+    fn switching_ships_preserves_history_and_rearms_ship_warnings() {
+        let mut history = AlertHistory::default();
+        let warning = alert("Fuel low");
+        let mut other = alert("Carrier arrived");
+        other.kind = AlertKind::Carrier;
+        assert!(history.push(&warning) && history.push(&other));
+        history.ship_changed();
+        assert!(history.push(&warning));
+        assert!(!history.push(&other));
+        assert_eq!(history.items.len(), 3);
     }
 
     #[test]

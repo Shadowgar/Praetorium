@@ -1,0 +1,26 @@
+Windows · Rust 1.100.0 · cargo test --locked --offline -p nexus-app --bin Praetorium
+Source 91d8d42bba8736b94565edda3ae3cf99d2c447fb
+running 21 tests
+test app::shell::tests::design_02a_r6_navigation_preserves_body_and_preferences ... ok
+test app::shell::directory::directory_aliases_groups_and_unavailable ... ok
+test pages::dashboard::board::tests::dashboard_composition_tracks_viewport_and_restores_columns ... ok
+test pages::dashboard::board::tests::dashboard_workspaces_and_all_layouts ... ok
+test pages::dashboard::tests::fixed_dashboard_g1_boundaries ... ok
+test theme::tests::appearance_uses_system_theme_and_preserves_explicit_prefs ... ok
+test pages::dashboard::board::tests::dashboard_preferences_reopen ... ok
+test pages::dashboard::tests::ask10_paste_composition_and_duplicate_enter ... ok
+test pages::dashboard::board::tests::phase12_help_search_and_destination ... ok
+test pages::dashboard::tests::fixed_dashboard_keyboard_composer ... ok
+test app::shell::tests::dashboard_favorites_are_independent_navigation_targets ... ok
+test pages::dashboard::tests::fixed_dashboard_keyboard_details ... ok
+test pages::dashboard::tests::fixed_dashboard_rendered_g1 ... ok
+test pages::dashboard::board::tests::ask10_shared_interactions ... ok
+test pages::dashboard::board::tests::environment_actual_activity_watch_and_loss_of_coverage ... ok
+test pages::dashboard::board::tests::phase12_lock_live_transition_and_restore ... ok
+test pages::dashboard::board::tests::ship_review_interactions ... ok
+test pages::dashboard::board::tests::dashboard_warning_while_inspecting ... ok
+test pages::dashboard::board::tests::dashboard_native_variants_and_multiline ... ok
+test pages::dashboard::board::tests::activity_review_interactions ... ok
+test pages::dashboard::board::tests::watch_queue_interactions ... ok
+
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 640 filtered out; finished in 0.27s

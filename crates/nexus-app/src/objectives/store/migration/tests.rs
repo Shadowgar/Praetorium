@@ -22,6 +22,7 @@ fn draft(criterion: Criterion) -> Draft {
         description: "Two stops".into(),
         constraints: "Arrive before returning".into(),
         criterion,
+        fitting: None,
         steps: vec![Step {
             text: "Stop one".into(),
             milestone: true,
@@ -56,6 +57,126 @@ fn read_new(store: &mut RelationalStore, scope: &Scope) -> Snapshot {
     store
         .update(scope, None, Timestamp::ZERO, |_| Ok(false))
         .unwrap()
+}
+
+#[test]
+fn m1_pending_fallback_preserves_profiles_and_recovery_chain() {
+    use crate::objectives::{ObjectiveOffer, PendingPlan, PlanEvidence};
+    let root = Fixture::new("pending-fallback");
+    let profile = root.db().parent().unwrap().join("source");
+    fs::create_dir(&profile).unwrap();
+    let active = profile.join(OBJECTIVE_DB);
+    let owner = scope("F100", "journals");
+    let other = scope("F200", "journals");
+    let mut old = Store::open(&active).unwrap();
+    let proposal = Box::new(PendingPlan {
+        offer: ObjectiveOffer {
+            draft: draft(Criterion::Manual(4)),
+        },
+        explanation: "Workshop review".into(),
+        native: true,
+        trip: None,
+        evidence: PlanEvidence::capture(&crate::assistant::type11_model()),
+    });
+    for key in [&owner, &other] {
+        old.update(
+            key,
+            Some((0, Command::CreateActive(draft(Criterion::Manual(2))))),
+            Timestamp(1),
+            |_| Ok(false),
+        )
+        .unwrap();
+    }
+    old.update(
+        &owner,
+        Some((1, Command::StagePlan(proposal.clone()))),
+        Timestamp(2),
+        |_| Ok(false),
+    )
+    .unwrap();
+    drop(old);
+    // A profile may still use the original JSON store. Exercise its projection
+    // separately, without creating a sibling beside the later V3 test case.
+    let legacy = profile.with_file_name("legacy");
+    fs::create_dir(&legacy).unwrap();
+    fs::copy(&active, legacy.join(OBJECTIVE_DB)).unwrap();
+    offline(&legacy, StorageAction::PrepareAlpha36).unwrap();
+    let projected = legacy
+        .with_file_name("legacy.alpha36-fallback")
+        .join(OBJECTIVE_DB);
+    let db = Connection::open(&projected).unwrap();
+    assert!(read_v1(&db, &owner).unwrap().memory.pending_plan.is_none());
+    assert_eq!(read_v1(&db, &other).unwrap().memory.objectives.len(), 1);
+    drop(db);
+    let damaged = profile.with_file_name("damaged");
+    fs::create_dir(&damaged).unwrap();
+    let path = damaged.join(OBJECTIVE_DB);
+    fs::copy(&active, &path).unwrap();
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("CREATE TABLE unknown_schema(x)")
+        .unwrap();
+    let before = hash(&path).unwrap();
+    assert!(offline(&damaged, StorageAction::PrepareAlpha36).is_err());
+    assert_eq!(hash(&path).unwrap(), before);
+    assert!(!damaged.with_file_name("damaged.alpha36-fallback").exists());
+    offline(&profile, StorageAction::Migrate).unwrap();
+    offline(&profile, StorageAction::MigrateV3).unwrap();
+    let preserved = hash(&active).unwrap();
+    offline(&profile, StorageAction::RollbackV3).unwrap();
+    offline(&profile, StorageAction::RestoreV3).unwrap();
+    assert_eq!(hash(&active).unwrap(), preserved);
+    let open = |db: &Path| {
+        let Startup::Relational(conn) = startup(db).unwrap() else {
+            panic!()
+        };
+        RelationalStore::open(conn).unwrap()
+    };
+    let mut current = open(&active);
+    let mut expected = read_new(&mut current, &owner);
+    assert_eq!(expected.memory.pending_plan.take(), Some(proposal.clone()));
+    let second = read_new(&mut current, &other);
+    drop(current);
+    for (action, label, env) in [
+        (
+            StorageAction::PrepareAlpha36,
+            "alpha36",
+            "PRAETORIUM_TEST_ALPHA36",
+        ),
+        (
+            StorageAction::PrepareAlpha35,
+            "alpha35",
+            "PRAETORIUM_TEST_ALPHA35",
+        ),
+    ] {
+        offline(&profile, action).unwrap();
+        let sibling = profile.with_file_name(format!("source.{label}-fallback"));
+        let db = sibling.join(OBJECTIVE_DB);
+        let conn = Connection::open(&db).unwrap();
+        assert!(!relational::has_pending_table(&conn).unwrap());
+        let version = db_version(&conn).unwrap();
+        assert_eq!(version, if label == "alpha36" { 3 } else { 2 });
+        drop(conn);
+        if let Some(exe) = std::env::var_os(env) {
+            let result = std::process::Command::new(exe)
+                .args(["--objective-storage", "recover-v3"])
+                .arg(&sibling)
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{label} {result:?}");
+        }
+        if label == "alpha35" {
+            offline(&sibling, StorageAction::RestoreV3).unwrap();
+        }
+        let mut restored = open(&db);
+        assert_eq!(read_new(&mut restored, &owner), expected);
+        assert_eq!(read_new(&mut restored, &other), second);
+        assert_eq!(hash(&active).unwrap(), preserved);
+    }
+    assert_eq!(
+        read_new(&mut open(&active), &owner).memory.pending_plan,
+        Some(proposal)
+    );
 }
 
 #[test]
@@ -726,6 +847,7 @@ fn measures_bounded_storage_peaks() {
         description: "\"".repeat(MAX_TEXT),
         constraints: "\"".repeat(MAX_TEXT),
         criterion: Criterion::Manual(i64::MAX as u64),
+        fitting: None,
         steps: vec![
             Step {
                 text: "\"".repeat(MAX_TITLE),

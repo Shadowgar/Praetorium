@@ -30,9 +30,11 @@ use tokio::runtime::Handle;
 
 mod bodies;
 mod buy;
+mod catalog;
+pub(crate) use catalog::coverage;
 mod cmdr;
 pub(crate) use cmdr::{fleet_order, whereabouts};
-mod engineering;
+pub(crate) mod engineering;
 
 pub struct NexusTools {
     pub model: Arc<RwLock<Model>>,
@@ -350,7 +352,7 @@ impl NexusTools {
         Ok(())
     }
 
-    fn model_in_scope(&self) -> Result<parking_lot::RwLockReadGuard<'_, Model>, String> {
+    pub(crate) fn model_in_scope(&self) -> Result<parking_lot::RwLockReadGuard<'_, Model>, String> {
         let model = self.model.read();
         if self.commander_scope.as_ref().is_some_and(|scope| !scope.matches(&model)) {
             return Err("The commander changed while reading game data.".into());
@@ -366,9 +368,10 @@ impl NexusTools {
         let model = self.model_in_scope()?;
         let gs = model.active().ok_or("No commander loaded yet.")?;
         let ship = gs.fleet.current();
-        let pos = gs.location.star_pos;
-        let system_address = gs.location.system_address;
-        let system = gs.location.system.clone();
+        let pos = crate::station::departure_pos(gs);
+        let here = crate::station::departure(gs);
+        let system_address = here.map_or(0, |_| gs.location.system_address);
+        let system = here.unwrap_or_default().to_owned();
         let mut me = Me {
             pos,
             system: system.clone(),
@@ -379,7 +382,9 @@ impl NexusTools {
                 ship.loadout_ts >= gs.cmdr.last_login
                     && gs.inventory.cargo.updated >= gs.cmdr.last_login
                     && !gs.inventory.cargo.updated.is_zero()
-                    && !ship.loadout_ts.is_zero()
+                    && !ship.loadout_ts.is_zero() && !gs.awaiting_loadout
+                    && ship.loadout_ts <= gs.last_event && gs.inventory.cargo.updated <= gs.last_event
+                    && gs.inventory.cargo.total() >= 0
             }).map(|ship| {
                 i64::from(ship.cargo_capacity).saturating_sub(gs.inventory.cargo.total()).max(0)
             }),
@@ -412,20 +417,12 @@ impl NexusTools {
 
     fn locate(&self, args: &Value, me: &Me, spansh: bool) -> Result<([f64; 3], String), String> {
         if let Some(name) = arg_str(args, "near_system").filter(|n| !n.eq_ignore_ascii_case(&me.system)) {
-            if let Some(db) = &self.db
-                && let Ok(Some(s)) = db.system_by_name(&name)
-                && let Some(p) = s.pos
-            {
-                return Ok((p, s.name));
-            }
-            if !spansh {
-                return Err(format!("\"{name}\" isn't in Praetorium's galaxy database, which this tool answers from: give a system near it that has markets, or leave near_system out to search around the commander."));
-            }
-            let found = match self.run_online(SPANSH_TIMEOUT, self.spansh.system_by_name(&name)) {
-                Ok(r) => r.map_err(|e| format!("Spansh: {e}"))?,
-                Err(_) => return Err("Spansh: no answer in time".into()),
+            let place = match self.local_place(&name)? {
+                Some((place,_)) => place,
+                None if spansh => self.online_place(&name)?,
+                None => return Err(format!("{name} isn't in Praetorium's galaxy database or the active journal.")),
             };
-            return found.map(|s| ([s.x, s.y, s.z], s.name)).ok_or_else(|| format!("Unknown system \"{name}\"."));
+            return place.pos.map(|p| (p, place.name)).ok_or_else(|| format!("Coordinates unknown for {name}."));
         }
         me.pos.map(|p| (p, me.system.clone())).ok_or_else(|| "The commander's position is not known yet.".to_string())
     }
@@ -472,14 +469,15 @@ impl NexusTools {
             "credits": balance,
             "credits_text": balance.map(compact_credits),
             "last_recorded_balance_change_at": gs.history.credit_samples.last().map(|(ts, _)| ts.to_iso()),
-            "location": {
-                "system": (!loc.system.is_empty()).then_some(&loc.system), "coords": loc.star_pos, "body": loc.body,
+            "location": crate::station::departure(gs).map(|system| json!({
+                "identity": crate::inbound::journal(gs,loc.system_address), "system_address": (loc.system_address>0).then_some(loc.system_address), "body_id":loc.body_id,
+                "system": system, "coords": crate::station::departure_pos(gs), "body": loc.body,
                 "system_observed_at": (!loc.last_arrival.is_zero()).then(|| loc.last_arrival.to_iso()),
-                "station": loc.station.as_ref().filter(|_| loc.docked).map(|s| &s.name),
+                "station": loc.station.as_ref().filter(|s| crate::station::station_time(gs, s).is_some()).map(|s| &s.name),
                 "situation": loc.situation(),
                 "population": loc.info.population, "economy": loc.info.economy, "security": loc.info.security,
                 "controlling_faction": loc.info.controlling_faction,
-            },
+            })),
             "ship": ship.map(|s| json!({
                 "type": s.type_name, "name": s.name, "landing_pad": nexus_data::ships::known_pad_size(&s.ship_type).map(String::from),
                 "station_search_pad": finder::ship_pad(gs).map(String::from), "station_search_pad_note": finder::ship_pad_note(gs),
@@ -493,7 +491,7 @@ impl NexusTools {
             "squadron_carrier": squadron_carrier,
             "ranks": nexus_data::ranks::RankKind::ALL.iter().map(|k| json!({ "rank": format!("{k:?}"), "name": gs.cmdr.rank_name(*k) })).collect::<Vec<_>>(),
             "unsold_exploration_data_cr": gs.exploration.unsold_value(),
-            "unsold_exobiology_data_cr": gs.exobio.unsold_value(),
+            "biology_basis": "Listed samples estimate only. Null means unverified.", "unsold_exobiology_data_cr": gs.objective_sample_estimate(),
         });
         if self.caller == Caller::LocalAsk
             && let Some(evidence) = self.frontier.as_ref().and_then(|frontier| frontier.read().local_commander(&model))
@@ -661,13 +659,18 @@ impl NexusTools {
                 .ok_or("The owned ship has no verified cargo loadout.")?;
             let known = nexus_data::ships::known_pad_size(&ship.ship_type);
             let note = known.is_none().then_some("Owned hull pad unknown. Searching confirmed large pads as a conservative bound.");
-            Some((i64::from(ship.cargo_capacity), nexus_data::ships::search_pad(&ship.ship_type), ship.max_jump_range, note))
+            let carried = game.inventory.cargo.total();
+            if me.free_cargo.is_none() || carried >= i64::from(ship.cargo_capacity) {
+                return Err("Refresh cargo and verify the transfer fits the stored ship.".into());
+            }
+            Some((i64::from(ship.cargo_capacity) - carried, nexus_data::ships::search_pad(&ship.ship_type), ship.max_jump_range, note))
         } else { None };
         let pad = owned.as_ref().map_or(me.pad, |(_, pad, _, _)| Some(*pad));
         // The hold of the ship flown, or the cargo space asked for (a trade ship the commander isn't in), as on the page.
         let mut cargo = arg_f64(a, "cargo_t").map(|t| t.round() as i64).filter(|t| *t > 0).unwrap_or(me.cargo_capacity).clamp(1, 5_000);
-        if arg_bool(a, "fit_current_ship") == Some(true) && let Some(free) = me.free_cargo {
-            cargo = free.clamp(1, 5_000);
+        if owned.is_none() && (arg_bool(a, "fit_current_ship") == Some(true) || a.get("cargo_t").is_none()) {
+            cargo = me.free_cargo.filter(|n| *n > 0)
+                .ok_or("No verified free hold. Check current cargo and loadout.")?.min(5_000);
         }
         if let Some((capacity, _, _, _)) = owned {
             cargo = capacity.clamp(1, 5_000);
@@ -676,6 +679,13 @@ impl NexusTools {
             Some(value) => Some(value.as_i64().filter(|credits| *credits >= 0).ok_or("capital_cr must be a nonnegative integer.")?),
             None => me.trade_capital,
         };
+        let capital = if owned.is_some() || arg_bool(a, "fit_current_ship") == Some(true) {
+            let model = self.model_in_scope()?;
+            let gs = model.active().ok_or("No commander loaded.")?;
+            let ship = a["scenario_owned_ship"].as_u64().and_then(|id| gs.fleet.ships.get(&id)).or_else(|| gs.fleet.current());
+            let available = me.trade_capital.zip(ship).map(|(balance, s)| balance.saturating_sub(s.rebuy.max(0)).max(0));
+            available.map(|balance| balance.min(capital.unwrap_or(balance)))
+        } else { capital };
         let q = TradeQuery {
             origin,
             radius_ly: arg_f64(a, "radius_ly").unwrap_or(40.0),
@@ -689,7 +699,8 @@ impl NexusTools {
             limit: arg_f64(a, "limit").map(|v| v as usize).unwrap_or(6).clamp(1, 20),
             ..Default::default()
         };
-        let routes = self.db()?.trade_routes(&q).map_err(|e| e.to_string())?;
+        let mut routes = self.db()?.trade_routes(&q).map_err(|e| e.to_string())?;
+        routes.retain(|r| route_pads_fit(pad, r.from.max_pad, r.to.max_pad));
         let model = (self.caller == Caller::LocalAsk).then(|| self.model_in_scope()).transpose()?;
         let local = model.as_ref().and_then(|model| model.active());
         let docked = local.filter(|game| game.location.docked)
@@ -697,14 +708,15 @@ impl NexusTools {
         let frontier = self.frontier.as_ref().map(|cache| cache.read());
         Ok(json!({
             // The flown ship's pad, also for another ship's cargo_t: say so when the two ships' pads differ.
-            "near": near, "cargo_capacity_t": q.cargo_capacity, "free_cargo_t": if owned.is_some() { None } else { me.free_cargo }, "capital_cr": q.capital, "station_search_pad": pad.map(String::from),
+            "near": near, "cargo_capacity_t": q.cargo_capacity, "free_cargo_t": if owned.is_some() { Some(cargo) } else { me.free_cargo }, "capital_cr": q.capital, "station_search_pad": pad.map(String::from),
             "landing_pad": pad.filter(|_| owned.as_ref().map_or(me.pad_note, |(_, _, _, note)| *note).is_none()).map(String::from),
             "station_search_pad_note": owned.as_ref().map_or(me.pad_note, |(_, _, _, note)| *note),
             "scenario_jump_ly": owned.map(|(_, _, jump, _)| jump),
             "routes": routes.iter().map(|r| json!({
                 "commodity": r.commodity_name, "commodity_symbol": r.commodity, "profit_per_ton": r.profit_per_ton, "tonnes": r.units, "profit_per_trip": r.total_profit,
-                "buy_at": { "station": r.from.station, "system": r.from.system, "market_id": r.from.market_id, "system_address": r.from.system_id64, "observed_unix": r.from.market_updated_unix, "fleet_carrier": r.from.is_carrier, "docking_access": docking_access(r.from.is_carrier, r.from.carrier_access.as_deref()), "price": r.buy_price, "stock": r.supply, "distance_ly": r1(r.from.distance_from_origin_ly), "age_hours": quote_age_hours(r.from.market_updated_unix) },
-                "sell_at": { "station": r.to.station, "system": r.to.system, "market_id": r.to.market_id, "system_address": r.to.system_id64, "observed_unix": r.to.market_updated_unix, "fleet_carrier": r.to.is_carrier, "docking_access": docking_access(r.to.is_carrier, r.to.carrier_access.as_deref()), "price": r.sell_price, "demand": r.demand, "distance_ly": r1(r.to.distance_from_origin_ly), "age_hours": quote_age_hours(r.to.market_updated_unix) },
+                "purchase_cr": r.units.checked_mul(r.buy_price), "revenue_cr": r.units.checked_mul(r.sell_price),
+                "buy_at": { "max_pad": r.from.max_pad, "station": r.from.station, "system": r.from.system, "market_id": r.from.market_id, "system_address": r.from.system_id64, "observed_unix": r.from.market_updated_unix, "fleet_carrier": r.from.is_carrier, "docking_access": docking_access(r.from.is_carrier, r.from.carrier_access.as_deref()), "price": r.buy_price, "stock": r.supply, "distance_ly": r1(r.from.distance_from_origin_ly), "age_hours": quote_age_hours(r.from.market_updated_unix) },
+                "sell_at": { "max_pad": r.to.max_pad, "station": r.to.station, "system": r.to.system, "market_id": r.to.market_id, "system_address": r.to.system_id64, "observed_unix": r.to.market_updated_unix, "fleet_carrier": r.to.is_carrier, "docking_access": docking_access(r.to.is_carrier, r.to.carrier_access.as_deref()), "price": r.sell_price, "demand": r.demand, "distance_ly": r1(r.to.distance_from_origin_ly), "age_hours": quote_age_hours(r.to.market_updated_unix) },
                 "hop_ly": r1(r.hop_ly),
                 "observed_delivery_times_s": docked.filter(|id| owned.is_none() && *id == r.from.market_id)
                     .and_then(|_| recent_delivery_times(local?, r.from.market_id, r.to.market_id)),
@@ -795,9 +807,9 @@ impl NexusTools {
             "stations": hits.iter().map(|h| json!({
                 "station": h.station.name, "system": h.station.system, "distance_ly": r1(h.distance_ly),
                 "arrival_distance_ls": h.station.dist_ls.map(|d| d.round()), "pad": h.station.max_pad.map(String::from),
-                "type": h.station.station_type,
+                "type": h.station.station_type, "pad_fits": engineering::pad_fits(me.pad, h.station.max_pad),
             })).collect::<Vec<_>>(),
-            "note": "Material trader and technology broker types are inferred from the station's economy.",
+            "note": "Material trader and technology broker types are inferred from the station's economy. Pad fit alone cannot confirm docking access or route.",
         }))
     }
 
@@ -828,7 +840,7 @@ impl NexusTools {
         let spots = db
             .hotspots_near(&HotspotQuery { origin, signal: commodity.clone(), max_distance_ly: Some(radius), min_count: 1, limit: arg_f64(a, "limit").map(|v| v as usize).unwrap_or(6).clamp(1, 15) })
             .map_err(|e| e.to_string())?;
-        let sells = db
+        let mut sells = db
             .search_commodity(&CommodityQuery {
                 commodity: commodity.clone(),
                 mode: TradeMode::SellToStation,
@@ -836,14 +848,38 @@ impl NexusTools {
                 max_distance_ly: Some(radius * 2.0),
                 min_pad: me.pad,
                 max_age_hours: Some(72.0),
-                limit: 3,
+                include_carriers: true,
+                open_carriers_only: true,
+                limit: 8,
                 ..Default::default()
             })
             .map_err(|e| e.to_string())?;
+        // Recheck mobile markets after resolving the indexed hits. A carrier
+        // may have moved or changed access since its price was published.
+        let now=nexus_journal::Timestamp::now().0;
+        sells.retain(|h| {
+            if !h.is_carrier {return true}
+            (0..3600).contains(&now.saturating_sub(h.updated_unix))
+                && db.station(h.market_id).ok().flatten().is_some_and(|s|
+                    s.is_carrier && s.system_id64.is_some() && s.system_id64==h.system_id64
+                    && s.name.eq_ignore_ascii_case(&h.station)
+                    && s.market_updated_unix==h.updated_unix
+                    && nexus_galaxy::CarrierAccess::allows_public_docking(true,s.carrier_docking_access.as_deref()))
+        });
+        let symbol=db.commodity_symbol(&commodity);
+        let model=(self.caller==Caller::LocalAsk).then(|| self.model_in_scope()).transpose()?;
+        let frontier=self.frontier.as_ref().map(|cache|cache.read());
+        let dock_quote=|market_id| {
+            let m=model.as_deref()?;
+            let g=m.active()?;
+            if !g.location.docked || g.location.station.as_ref()?.market_id!=market_id {return None}
+            frontier.as_ref()?.research_quote(m,market_id,symbol.as_deref()?)
+        };
         Ok(json!({
-            "commodity": commodity, "commodity_symbol": db.commodity_symbol(&commodity), "near": near, "station_search_pad_note": me.pad_note,
+            "commodity": commodity, "commodity_symbol": symbol, "near": near, "station_search_pad_note": me.pad_note,
             "hotspots": spots.iter().map(|h| json!({ "ring": h.body_name, "system": h.system, "system_address": h.system_id64, "observed_unix": h.updated_unix, "hotspots": h.count, "distance_ly": h.distance_ly, "ring_type": h.ring_type })).collect::<Vec<_>>(),
-            "best_sell_prices": sells.iter().map(|h| json!({ "station": h.station, "system": h.system, "system_address": h.system_id64, "market_id": h.market_id, "observed_unix": h.updated_unix, "price": h.price, "demand": h.quantity, "distance_ly": h.distance_ly, "fleet_carrier": h.is_carrier, "docking_access": docking_access(h.is_carrier, h.carrier_access.as_deref()), "age_hours": quote_age_hours(h.updated_unix) })).collect::<Vec<_>>(),
+            "best_sell_prices": sells.iter().filter(|h| route_pads_fit(me.pad, h.max_pad, h.max_pad))
+                .map(|h| json!({ "frontier_quote":dock_quote(h.market_id), "max_pad":h.max_pad, "station": h.station, "system": h.system, "system_address": h.system_id64, "market_id": h.market_id, "observed_unix": h.updated_unix, "price": h.price, "demand": h.quantity, "distance_ly": h.distance_ly, "fleet_carrier": h.is_carrier, "docking_access": docking_access(h.is_carrier, h.carrier_access.as_deref()), "age_hours": quote_age_hours(h.updated_unix) })).collect::<Vec<_>>(),
             "note": if spots.is_empty() { "No hotspots known nearby yet: they come from ring scans shared over EDDN and the Spansh import." } else { "" },
         }))
     }
@@ -881,16 +917,20 @@ impl NexusTools {
 
     fn system_info(&self, a: &Value) -> Result<Value, String> {
         let name = arg_str(a, "system").ok_or("system is required")?;
-        let db = self.db()?;
-        let Some(s) = db.system_by_name(&name).map_err(|e| e.to_string())? else {
-            return Err(format!("\"{name}\" is not in the local database yet."));
+        let (place, row) = self.local_place(&name)?.ok_or_else(|| format!("No local evidence for {name} yet."))?;
+        let Some(s) = row else {
+            return Ok(json!({"system":place.name,"system_address":place.id64,"coords":place.pos,
+                "identity":place.evidence,"coverage":"Journal identity. Additional galaxy facts unknown."}));
         };
+        let db = self.db()?;
         let stations = db.stations_in_system(s.id64).map_err(|e| e.to_string())?;
         let factions = db.system_factions(s.id64).map_err(|e| e.to_string())?;
         let me = self.me().ok();
-        let dist = me.and_then(|m| m.pos).zip(s.pos).map(|(a, b)| r1(((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()));
+        let dist = me.and_then(|m| m.pos).zip(place.pos).map(|(a, b)| r1(((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()));
         Ok(json!({
-            "system": s.name, "distance_ly": dist, "population": s.population, "allegiance": s.allegiance, "government": s.government,
+            "system_address":place.id64, "identity":place.evidence, "coords":place.pos,
+            "state_freshness":crate::inbound::age(s.updated_unix,86400),
+            "system": place.name, "distance_ly": dist, "population": s.population, "allegiance": s.allegiance, "government": s.government,
             "economy": s.economy, "second_economy": s.second_economy, "security": s.security,
             "controlling_faction": s.controlling_faction, "faction_state": s.controlling_faction_state,
             "power": s.controlling_power, "powerplay_state": s.powerplay_state,
@@ -1016,7 +1056,10 @@ impl NexusTools {
     fn exobiology_here(&self) -> Result<Value, String> {
         let model = self.model_in_scope()?;
         let gs = model.active().ok_or("No commander loaded yet.")?;
-        let Some(sys) = gs.exploration.systems.get(&gs.location.system_address) else {
+        let here = crate::station::departure(gs).ok_or("Waiting for journal confirmation of your system.")?;
+        let Some(sys) = gs.exploration.systems.get(&gs.location.system_address)
+            .filter(|s| s.address != 0 && s.address == gs.location.system_address
+                && (s.name.is_empty() || s.name.eq_ignore_ascii_case(here))) else {
             return Ok(json!({ "message": "No scans of the current system yet: FSS-scan it first." }));
         };
         // The most valuable bodies first, each with its likely species, worked out once.
@@ -1027,7 +1070,7 @@ impl NexusTools {
             .map(|b| {
                 let value = b.predicted_value(b.was_footfalled == Some(false));
                 let body = json!({
-                    "body": b.name, "biological_signals": b.bio_signals, "distance_ls": b.distance_ls.round(),
+                    "body": b.name, "biological_signals": b.bio_signals, "arrival_star_ls": (b.distance_ls > 0.0).then(|| b.distance_ls.round()),
                     "genera_from_dss": b.genuses,
                     "sampled": b.organics.iter().map(|o| json!({ "species": o.species, "samples": o.samples, "analysed": o.analysed })).collect::<Vec<_>>(),
                     "expected_value_cr": value,
@@ -1037,7 +1080,7 @@ impl NexusTools {
             })
             .collect();
         bodies.sort_by_key(|(value, _, _)| std::cmp::Reverse(*value));
-        let unsold = gs.exobio.unsold_value();
+        let unsold = gs.objective_sample_estimate();
         // What gives way when the reply is too long for the caller: the less likely species of each body, then the
         // least valuable bodies, one by one, down to the first.
         const SPECIES: [usize; 3] = [8, 3, 1];
@@ -1052,7 +1095,7 @@ impl NexusTools {
                     b
                 })
                 .collect();
-            let mut out = json!({ "system": sys.name, "bio_bodies": listed, "unsold_exobiology_data_cr": unsold });
+            let mut out = json!({ "system": sys.name, "bio_bodies": listed, "biology_basis": "Listed samples estimate only. Null means unverified.", "unsold_exobiology_data_cr": unsold });
             let mut notes = Vec::new();
             if species < SPECIES[0] {
                 notes.push(format!("Only the {species} likeliest species of each body, to fit."));
@@ -1217,39 +1260,52 @@ impl NexusTools {
     fn system_bodies(&self, a: &Value) -> Result<Value, String> {
         let query = arg_str(a, "system").ok_or("system is required")?;
         let mut filter = arg_str(a, "body");
-        let (my_pos, own_systems, codex_region) = {
+        let (my_pos, codex_region) = {
             let model = self.model_in_scope()?;
-            match model.active() {
-                Some(gs) => (
-                    gs.location.star_pos,
-                    gs.exploration.systems.values().map(|s| (s.address, s.name.clone(), s.star_pos)).collect::<Vec<_>>(),
-                    gs.exploration.region_of(&query),
-                ),
-                None => (None, Vec::new(), None),
-            }
+            model.active().map_or((None,None), |gs| (crate::station::departure_pos(gs),gs.exploration.region_of(&query)))
         };
-        let mut place = self.locate_system(&query, &own_systems, &mut filter)?;
+        let mut place = self.locate_system(&query, &mut filter)?;
         let mut notes = vec![FOOTFALL_NOTE.to_string()];
-        let spansh = match self.spansh_system(place.id64) {
-            Ok(s) => Some(s),
+        let mut catalog_missing = false;
+        let mut spansh = match self.spansh_system(&place) {
+            Ok(Some((s, evidence))) => { notes.push(evidence); Some(s) },
+            Ok(None) => {
+                catalog_missing = true;
+                notes.push("No matching Spansh dump. Local evidence retained.".into());
+                None
+            }
             Err(e) => {
+                catalog_missing = !e.contains("conflict");
                 notes.push(format!("Spansh is unavailable ({e}): physics and signals only from local data."));
                 None
             }
         };
+        // A jump or a new scan may have arrived while the lookup was pending.
+        if let Some((fresh,_)) = self.local_place(&query)? {
+            if fresh.id64 != place.id64 || spansh.as_ref().is_some_and(|s|
+                !s.name.eq_ignore_ascii_case(&fresh.name) || s.pos.zip(fresh.pos).is_some_and(|(a,b)| a != b)) {
+                catalog_missing = false;
+                notes.push("Late catalog identity conflict. Using local evidence.".into());
+                spansh = None;
+            }
+            place = fresh;
+        }
         if let Some(s) = &spansh {
             if place.name.is_empty() {
                 place.name.clone_from(&s.name);
             }
-            place.pos = place.pos.or(Some(s.pos));
-            place.population = s.population.or(place.population);
+            place.pos = place.pos.or(s.pos);
+            place.population = place.population.or(s.population);
         }
         if place.name.is_empty() {
-            place.name.clone_from(&query);
+            notes.push("System name unknown. Only an exact body association is available.".into());
         }
         let region = place.region.clone().or(codex_region);
         let rows: Vec<BodyInfo> = match &self.db {
-            Some(db) => db.bodies_in_system(place.id64).map_err(|e| e.to_string())?,
+            Some(db) => db.bodies_in_system(place.id64).unwrap_or_else(|_| {
+                notes.push("Galaxy body records unavailable.".into());
+                Vec::new()
+            }),
             None => Vec::new(),
         };
         let own: Option<SystemScan> = {
@@ -1266,11 +1322,24 @@ impl NexusTools {
         ids.dedup();
         let planets: Vec<Planet> = ids
             .into_iter()
-            .map(|id| Planet {
-                id,
-                db: rows.iter().find(|b| b.body_id == id),
-                sp: spansh.as_ref().and_then(|s| s.bodies.iter().find(|b| b.body_id == id)),
-                own: own.as_ref().and_then(|s| s.bodies.get(&id)).filter(|b| b.kind == nexus_model::exploration::BodyKind::Planet || b.bio_signals > 0),
+            .filter_map(|id| {
+                let local = own.as_ref().and_then(|s| s.bodies.get(&id));
+                if local.is_some_and(|b| b.kind != nexus_model::exploration::BodyKind::Planet && b.bio_signals == 0) {
+                    return None;
+                }
+                let matches = |a: &str, b: &str| a.is_empty() || b.is_empty() || a.eq_ignore_ascii_case(b);
+                let db = rows.iter().find(|b| b.body_id == id).filter(|b|
+                    local.zip(b.name.as_deref()).is_none_or(|(o,n)| matches(&o.name,n)));
+                let name = local.map(|b| b.name.as_str()).or_else(||db.and_then(|b| b.name.as_deref()));
+                let mut candidates = spansh.iter().flat_map(|s| &s.bodies).filter(|b| b.body_id == id);
+                let first = candidates.next();
+                let sp = first.filter(|b| candidates.next().is_none() && name.is_none_or(|n| matches(n,&b.name))
+                    && !rows.iter().any(|r| r.body_id!=id && r.name.as_deref().is_some_and(|n|n.eq_ignore_ascii_case(&b.name)))
+                    && !own.as_ref().is_some_and(|s| s.bodies.iter().any(|(&other,r)|other!=id && r.name.eq_ignore_ascii_case(&b.name))));
+                if first.is_some() && sp.is_none() || db.is_none() && rows.iter().any(|b| b.body_id==id) {
+                    notes.push(format!("Body {id} identity conflict. Incompatible observations excluded."));
+                }
+                Some(Planet {id, db, sp, own:local})
             })
             .filter(|p| p.db.is_some() || p.sp.is_some() || p.own.is_some())
             .filter(Planet::relevant)
@@ -1294,10 +1363,30 @@ impl NexusTools {
         }
         let mut entries: Vec<(bool, i64, f64, Value)> =
             shown.iter().zip(&footfall).zip(&preds).map(|((p, f), pr)| planet_json(p, f, pr, &ctx)).collect();
+        if self.caller == Caller::Ask {
+            for (entry, planet) in entries.iter_mut().zip(&shown) {
+                if let Some(body) = planet.own.filter(|o| o.has_scan || o.mapped || o.map_sold) {
+                    entry.3["commander_mapped"] = json!(body.mapped);
+                    entry.3["commander_map_sold"] = json!(body.map_sold);
+                    if let Some(gain) = crate::objectives::plan::mapping_gain(body) {
+                        entry.3["estimated_extra_dss_cr"] = json!(gain);
+                    }
+                }
+            }
+        }
         // Biology first (most valuable first), then the rest by distance from the arrival star.
         entries.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then(a.2.total_cmp(&b.2)));
         let listed = entries.len();
         entries.truncate(MAX_BODIES);
+        if let Some(db) = &self.db {
+            for (_,_,_,value) in &mut entries {
+                if let Some(id) = value["body_id"].as_u64().and_then(|id| u32::try_from(id).ok())
+                    && let Ok(Some(obs)) = db.identity(place.id64, Some(id))
+                {
+                    value["stored_identity"] = json!(crate::inbound::provenance(obs,true));
+                }
+            }
+        }
         let bodies: Vec<Value> = entries.into_iter().map(|e| e.3).collect();
         if looked_up > 0 {
             notes.push(format!("Footfall of {looked_up} biology bodies looked up in archived EDDN scans (EDGalaxyData); cached for a day."));
@@ -1313,6 +1402,9 @@ impl NexusTools {
         } else if total == 0 {
             notes.push("No landable planets, biology or Earth-like/water/ammonia/terraformable worlds known in this system yet.".into());
         }
+        let public = if listed == 0 && catalog_missing {
+            self.public_bodies(&place,filter.as_deref(),&mut notes)?
+        } else {Vec::new()};
         let dist = my_pos.zip(place.pos).map(|(a, b)| r1(((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()));
         // The least interesting bodies give way when the reply is too long for the caller.
         let (mut out, _) = fit(self.budget, bodies.len().max(1), |cut| {
@@ -1322,73 +1414,13 @@ impl NexusTools {
                 notes.push(format!("{} more bodies not shown; ask about one by name.", listed - kept));
             }
             json!({
-                "system": place.name, "distance_ly": dist, "population": place.population, "region": region,
+                "system_address":place.id64,"identity":place.evidence,"system": place.name, "distance_ly": dist, "population": place.population, "region": region,
+                "supplemental_identities": (!public.is_empty()).then_some(&public),
                 "relevant_bodies": total, "bodies": &bodies[..kept], "notes": notes,
             })
         });
         strip_nulls(&mut out);
         Ok(out)
-    }
-
-    /// The system to describe: local database, the commander's own scans, Spansh, then bodies the
-    /// database knows by name (a body name given as the system narrows the answer to that body).
-    fn locate_system(&self, query: &str, own: &[(u64, String, Option<[f64; 3]>)], filter: &mut Option<String>) -> Result<Place, String> {
-        if let Some(db) = &self.db
-            && let Ok(Some(s)) = db.system_by_name(query)
-        {
-            return Ok(Place { id64: s.id64, name: s.name, pos: s.pos, population: s.population, region: None });
-        }
-        if let Some((id64, name, pos)) = own.iter().find(|(_, n, _)| n.eq_ignore_ascii_case(query)) {
-            return Ok(Place { id64: *id64, name: name.clone(), pos: *pos, population: None, region: None });
-        }
-        let found = self.run_online(SPANSH_TIMEOUT, self.spansh.system_by_name(query));
-        let unknown = matches!(found, Ok(Ok(None)));
-        if let Ok(Ok(Some(r))) = found
-            && r.id64 > 0
-        {
-            return Ok(Place { id64: r.id64, name: r.name, pos: Some([r.x, r.y, r.z]), population: r.population, region: r.region });
-        }
-        if let Some(db) = &self.db {
-            if let Ok(Some(b)) = db.body_by_name(query) {
-                filter.get_or_insert_with(|| query.to_string());
-                return Ok(match db.system_by_id(b.system_id64) {
-                    Ok(Some(s)) => Place { id64: s.id64, name: s.name, pos: s.pos, population: s.population, region: None },
-                    _ => Place { id64: b.system_id64, name: String::new(), pos: None, population: None, region: None },
-                });
-            }
-            if let Ok(found) = db.find_bodies(&format!("{} ", query.trim()), 1)
-                && let Some(b) = found.first()
-            {
-                return Ok(Place { id64: b.system_id64, name: query.trim().to_string(), pos: None, population: None, region: None });
-            }
-        }
-        Err(if unknown {
-            format!("Unknown system \"{query}\" (not in the local database, your scans or Spansh).")
-        } else {
-            format!("\"{query}\" is not in the local database or your scans, and Spansh can't be reached to look it up.")
-        })
-    }
-
-    /// Spansh's dump of a system in planet form, cached for a few minutes.
-    fn spansh_system(&self, id64: u64) -> Result<Arc<SpanshSystem>, String> {
-        {
-            let mut cache = SPANSH_SYSTEMS.lock();
-            cache.retain(|(_, t, _)| t.elapsed() < SPANSH_CACHE_TTL);
-            if let Some((_, _, s)) = cache.iter().find(|(id, _, _)| *id == id64) {
-                return Ok(s.clone());
-            }
-        }
-        let dumped = self
-            .run_online(SPANSH_TIMEOUT, self.spansh.dump(id64))
-            .map_err(|_| "no answer in time".to_string())?
-            .map_err(|e| e.to_string())?;
-        let sys = Arc::new(SpanshSystem::from_dump(&dumped));
-        let mut cache = SPANSH_SYSTEMS.lock();
-        cache.push((id64, Instant::now(), sys.clone()));
-        if cache.len() > 8 {
-            cache.remove(0);
-        }
-        Ok(sys)
     }
 
     /// Footfall of a route stop's listed bodies, where the galaxy database knows it.
@@ -1400,7 +1432,9 @@ impl NexusTools {
             .filter_map(|b| {
                 // Spansh body id64 = system id64 + body id << 55
                 let body_id = b.id64.map(|id| (id >> 55) as u32);
-                let row = rows.iter().find(|r| Some(r.body_id) == body_id || r.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(&b.name)))?;
+                if b.id64.is_some_and(|id| id & ((1u64 << 55)-1) != id64) {return None;}
+                let row = rows.iter().find(|r| body_id.is_none_or(|id| r.body_id == id)
+                    && r.name.as_deref().map_or(body_id.is_some(), |n| n.eq_ignore_ascii_case(&b.name)))?;
                 let seen = row.was_footfalled?;
                 let mut f = Footfall::Known { seen, source: row.footfall_source.unwrap_or_default() }.json();
                 f["body"] = json!(short_name(&b.name, &s.name));
@@ -1415,7 +1449,7 @@ impl NexusTools {
     /// failures leave it unknown. Returns the number of bodies looked up.
     fn lookup_footfall(&self, system_id64: u64, shown: &[&Planet], preds: &[Vec<Prediction>], footfall: &mut [Footfall], attempted: &mut [bool]) -> usize {
         // Without the database there is no cache, and the service would be asked again every time.
-        if !ARCHIVE_LOOKUP_APPROVED || crate::launch::isolated() || self.db.is_none() {
+        if !ARCHIVE_LOOKUP_APPROVED || crate::launch::local_only() || self.db.is_none() {
             return 0;
         }
         let Some(http) = EDGD_HTTP.as_ref() else { return 0 };
@@ -1478,9 +1512,6 @@ const SPANSH_CACHE_TTL: Duration = Duration::from_secs(600);
 
 const FOOTFALL_NOTE: &str = "Footfall evidence comes from your journal and stored EDDN observations. Give the source and age. A negative flag describes the observation time. Missing or pre-Odyssey Spansh data leaves footfall unknown.";
 
-/// Recently fetched Spansh dumps (the model often asks about the same system twice).
-static SPANSH_SYSTEMS: Mutex<Vec<(u64, Instant, Arc<SpanshSystem>)>> = Mutex::new(Vec::new());
-
 /// Footfall lookups in EDGalaxyData's EDDN index (archived EDDN messages per body), made on demand by
 /// `system_bodies` for biology bodies whose footfall is unknown locally. It is a Patreon-funded
 /// service without published limits, so: a few bodies per call, one request at a time, a day's
@@ -1522,7 +1553,9 @@ static EDGD_HTTP: LazyLock<Option<reqwest::Client>> = LazyLock::new(|| {
 });
 
 /// The system `system_bodies` describes.
+#[derive(Clone)]
 struct Place {
+    evidence: String,
     id64: u64,
     name: String,
     pos: Option<[f64; 3]>,
@@ -1535,7 +1568,7 @@ struct Place {
 struct SpanshSystem {
     name: String,
     population: Option<u64>,
-    pos: [f64; 3],
+    pos: Option<[f64; 3]>,
     bodies: Vec<SpanshBody>,
 }
 
@@ -1565,7 +1598,7 @@ struct SpanshBody {
 }
 
 impl SpanshSystem {
-    fn from_dump(d: &dump::System) -> SpanshSystem {
+    fn from_dump(d: &dump::System, pos: Option<[f64; 3]>) -> SpanshSystem {
         let stars: Vec<SystemStar> = d
             .bodies
             .iter()
@@ -1585,10 +1618,14 @@ impl SpanshSystem {
             .collect();
         let planets: Vec<&dump::Body> = d.bodies.iter().filter(|b| b.body_type.as_deref() == Some("Planet")).collect();
         let classes: Vec<String> = planets.iter().filter_map(|b| b.sub_type.as_deref().map(journal_planet_class)).collect();
-        let pos = [d.coords.x, d.coords.y, d.coords.z];
+
         let bodies = planets
             .iter()
             .filter_map(|b| {
+                if b.id64 != 0 && ((b.id64 & ((1u64 << 55)-1)) != d.id64
+                    || b.body_id.is_some_and(|id| u64::from(id) != b.id64 >> 55)) {
+                    return None;
+                }
                 let body_id = b.body_id.or_else(|| u32::try_from(b.id64 >> 55).ok().filter(|_| b.id64 > 0))?;
                 let class = b.sub_type.as_deref().map(journal_planet_class);
                 let volcanism = b
@@ -1612,7 +1649,7 @@ impl SpanshSystem {
                     parent_stars: bp::resolve_parent_stars(&parents, &stars),
                     distance_from_arrival_ls: b.distance_to_arrival.unwrap_or(0.0),
                     system_name: d.name.clone(),
-                    star_pos: Some(pos),
+                    star_pos: pos,
                     bio_signal_count: (bio > 0).then_some(bio),
                     system_stars: stars.iter().map(|s| s.facts.clone()).collect(),
                     system_body_classes: classes.clone(),
@@ -1729,10 +1766,9 @@ struct Planet<'a> {
 
 impl Planet<'_> {
     fn known_name(&self) -> Option<String> {
-        self.db
-            .and_then(|d| d.name.clone())
+        self.own.map(|o| o.name.clone())
+            .or_else(|| self.db.and_then(|d| d.name.clone()))
             .or_else(|| self.sp.map(|s| s.name.clone()))
-            .or_else(|| self.own.map(|o| o.name.clone()))
             .filter(|n| !n.is_empty())
     }
 
@@ -1745,14 +1781,13 @@ impl Planet<'_> {
     }
 
     fn class(&self) -> Option<String> {
-        self.db
-            .and_then(|d| d.planet_class.clone())
-            .or_else(|| self.own_scan().and_then(|o| o.planet_class.clone()))
+        self.own_scan().and_then(|o| o.planet_class.clone())
+            .or_else(|| self.db.and_then(|d| d.planet_class.clone()))
             .or_else(|| self.sp.and_then(|s| s.class.clone()))
     }
 
     fn landable(&self) -> Option<bool> {
-        self.db.and_then(|d| d.landable).or_else(|| self.own_scan().map(|o| o.landable)).or_else(|| self.sp.map(|s| s.landable))
+        self.own_scan().map(|o| o.landable).or_else(|| self.db.and_then(|d| d.landable)).or_else(|| self.sp.map(|s| s.landable))
     }
 
     fn terraform(&self) -> Option<String> {
@@ -1825,6 +1860,7 @@ impl Footfall {
         let you_landed = p.own.is_some_and(|o| o.footfall);
         if let Some(d) = p.db
             && let Some(seen) = d.was_footfalled
+            && !p.own.is_some_and(|o| o.was_footfalled.is_some() && o.scanned.0 > seen.at_unix)
         {
             if seen.value && first_scan_unclaimed && you_landed {
                 return Footfall::Yours { at: seen.at_unix };
@@ -1870,7 +1906,7 @@ impl Footfall {
             }),
             Footfall::Landed => json!({ "status": "footfalled", "source": "your journal (you landed there)" }),
             Footfall::Yours { at } => {
-                let mut v = json!({ "status": "footfalled", "source": "your journal: you took the first footfall" });
+                let mut v = json!({ "status": "footfalled", "source": "your journal (landed after an unclaimed scan)" });
                 if at > 0 {
                     v["as_of"] = json!(ago(at));
                 }
@@ -1888,7 +1924,7 @@ impl Footfall {
 
 fn source_label(source: Source) -> &'static str {
     match source {
-        Source::Journal => "your journal",
+        Source::Journal => "shared journal history",
         Source::Eddn => "EDDN",
         Source::EddnArchive => "EDDN archive (EDGalaxyData)",
         Source::Spansh => "Spansh",
@@ -2053,7 +2089,7 @@ fn planet_json(p: &Planet, footfall: &Footfall, preds: &[Prediction], ctx: &Plan
         .iter()
         .map(|g| nexus_data::exobio::genus(g).map_or_else(|| nexus_data::names::humanize_symbol(g), |x| x.name.to_string()))
         .collect();
-    let distance = p.sp.and_then(|s| s.distance_ls).or_else(|| p.db.and_then(|d| d.distance_ls)).or_else(|| p.own_scan().map(|o| o.distance_ls));
+    let distance = p.own_scan().map(|o| o.distance_ls).or_else(|| p.db.and_then(|d| d.distance_ls)).or_else(|| p.sp.and_then(|s| s.distance_ls));
     let gravity = p.db.and_then(|d| d.gravity_g).or_else(|| p.own_scan().and_then(|o| o.gravity_ms2).map(|g| g / STANDARD_G)).or_else(|| p.sp.and_then(|s| s.gravity_g));
     let temperature = p.db.and_then(|d| d.temperature_k).or_else(|| p.own_scan().and_then(|o| o.temperature_k)).or_else(|| p.sp.and_then(|s| s.temperature_k));
     let atmosphere = p
@@ -2062,12 +2098,18 @@ fn planet_json(p: &Planet, footfall: &Footfall, preds: &[Prediction], ctx: &Plan
         .or_else(|| p.own_scan().and_then(|o| o.atmosphere.clone()))
         .or_else(|| p.sp.and_then(|s| s.atmosphere.clone()));
     let volcanism = p.db.and_then(|d| d.volcanism.clone()).or_else(|| p.own_scan().and_then(|o| o.volcanism.clone())).or_else(|| p.sp.and_then(|s| s.volcanism.clone()));
-    let discovered = p.db.and_then(|d| d.was_discovered.map(|s| s.value)).or_else(|| p.own.and_then(|o| o.was_discovered));
-    let mapped = p.db.and_then(|d| d.was_mapped.map(|s| s.value)).or_else(|| p.own.and_then(|o| o.was_mapped));
+    let discovered = p.own.and_then(|o| o.was_discovered).or_else(|| p.db.and_then(|d| d.was_discovered.map(|s| s.value)));
+    let mapped = p.own.and_then(|o| o.was_mapped).or_else(|| p.db.and_then(|d| d.was_mapped.map(|s| s.value)));
     let mut v = json!({
+        "body_id": p.id,
+        "identity": if let Some(o) = p.own {
+            format!("Commander journal ({})",crate::inbound::age(o.scanned.0,86400))
+        } else if let Some(b) = p.db {
+            format!("{} ({})",source_label(b.source),crate::inbound::age(b.updated_unix,86400))
+        } else { format!("Spansh ({})",crate::inbound::age(p.sp.and_then(|s|s.updated_unix).unwrap_or(0),86400)) },
         "name": short_name(&p.name(), ctx.system),
         "type": p.class(),
-        "distance_ls": distance.map(f64::round),
+        "arrival_star_ls": distance.filter(|d| *d > 0.0).map(f64::round),
         "landable": p.landable(),
         "gravity_g": gravity.map(|g| (g * 100.0).round() / 100.0),
         "temperature_k": temperature.map(f64::round),
@@ -2091,7 +2133,8 @@ fn planet_json(p: &Planet, footfall: &Footfall, preds: &[Prediction], ctx: &Plan
 
 /// "5 hours ago", "3 days ago", "on 2020-11-03".
 fn ago(unix: i64) -> String {
-    let s = (nexus_journal::Timestamp::now().0 - unix).max(0);
+    if unix <= 0 || unix > nexus_journal::Timestamp::now().0 { return "unknown".into(); }
+    let s = nexus_journal::Timestamp::now().0 - unix;
     match s {
         0..3600 => "less than an hour ago".to_string(),
         3600..172_800 => match s / 3600 {
@@ -2114,7 +2157,7 @@ fn short_name<'a>(name: &'a str, system: &str) -> &'a str {
 /// The body filter of `system_bodies`: the full name, or the part after the system name ("A 3").
 fn body_matches(name: &str, system: &str, filter: &str) -> bool {
     let f = filter.trim();
-    name.eq_ignore_ascii_case(f) || short_name(name, system).eq_ignore_ascii_case(f) || name.to_ascii_lowercase().ends_with(&format!(" {}", f.to_ascii_lowercase()))
+    name.eq_ignore_ascii_case(f) || short_name(name, system).eq_ignore_ascii_case(f)
 }
 
 fn strip_nulls(v: &mut Value) {
@@ -2184,7 +2227,22 @@ fn excerpt(text: &str, query: &str, cap: usize) -> (String, bool) {
     (out, true)
 }
 
-/// The last word on length: a reply still over the caller's budget is cut, and says so. No tool should need it.
+pub(crate) fn route_pads_fit(required: Option<char>, pickup: Option<char>, sale: Option<char>) -> bool {
+    let size = |pad| match pad { Some('S') => 1, Some('M') => 2, Some('L') => 3, _ => 0 };
+    let need = size(required);
+    need > 0 && size(pickup) >= need && size(sale) >= need
+}
+
+#[test]
+fn income_route_checks_both_pads_in_size_order() {
+    for (ship, a, b, fits) in [('M','M','L',true),('S','L','M',true),('L','M','L',false),
+        ('M','L','S',false), ('L','L','L',true), ('M','?','M',false)] {
+        assert_eq!(route_pads_fit(Some(ship),Some(a),Some(b)), fits);
+    }
+    assert!(!route_pads_fit(Some('S'),Some('L'),None));
+}
+
+/// Flag oversized replies before returning them to a caller.
 fn within(v: Value, budget: usize) -> Value {
     let len = json_len(&v);
     if len <= budget {
@@ -2201,7 +2259,7 @@ impl NexusTools {
         let q = arg_str(a, "query").ok_or("query is required")?;
         let hits = nexus_ai::knowledge::search(&q, 4);
         // Each section gets an equal share of the caller's length; a longer one is cut to what was asked about.
-        let share = self.budget.saturating_sub(1_000) / hits.len().max(1);
+        let share = self.budget.saturating_sub(1_800) / hits.len().max(1);
         let mut cut = false;
         let sections: Vec<Value> = hits
             .into_iter()
@@ -2211,7 +2269,12 @@ impl NexusTools {
                 json!({ "title": title, "text": text })
             })
             .collect();
+        let personal=arg_bool(a,"discoveries").unwrap_or(false);
+        let model=if personal{Some(self.model_in_scope()?)}else{None};
         let mut out = json!({ "sections": sections });
+        let mut codex=crate::archive::lookup(model.as_deref(),&q);
+        while !codex.is_empty() && json_len(&out)+json_len(&json!(codex))+240>self.budget {codex.pop();cut=true;}
+        if !codex.is_empty(){out["codex"]=json!(codex);}
         if cut {
             out["note"] = json!("Long sections are cut to the lines about what was asked (… marks what was left out): ask a narrower question for more of one.");
         }
@@ -2531,7 +2594,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "system_bodies",
         title: "A system's planets, footfall and biology",
-        description: "Planets and moons worth landing on or scanning, with physical conditions, signals, species predictions and values, discovery and footfall evidence. Missing or pre-Odyssey community data leaves footfall unknown. Give the age of any recorded footfall observation.",
+        description: "Catalog only. Arrival distances are from the arrival star. Ship distance and ETA unknown. Check objective_context for commitments and alternatives. Planets and moons worth landing on or scanning, with physical conditions, signals, species predictions and values, discovery and footfall evidence. mapped is prior discovery history. commander_mapped is personal journal evidence. estimated_extra_dss_cr is incremental mapping value, expected_value_cr is biology. Missing fields are unknown. Missing or pre-Odyssey community data leaves footfall unknown. Give the age of any recorded footfall observation.",
         params: || {
             schema(
                 json!({
@@ -2636,8 +2699,8 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "knowledge",
         title: "Game mechanics and this guide",
-        description: "Searches the built-in knowledge base: game mechanics, money-making strategies, exobiology, mining, engineering, carriers, colonisation, useful websites, and how to use Praetorium.",
-        params: || schema(json!({ "query": { "type": "string" } }), &["query"]),
+        description: "Offline Codex, mechanics, professions and Praetorium help.",
+        params: || schema(json!({ "query": { "type": "string" },"discoveries":{"type":"boolean","description":"Include personal Codex observations for the current commander."} }), &["query"]),
         working: "Reading up…",
         noun: "knowledge base",
         read_only: true,
@@ -2649,10 +2712,11 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "fleet",
         title: "Your fleet",
-        description: "Every ship the commander owns: where it is (or that it's in transit and when it arrives), jump range, cargo, value, rebuy and its engineered modules (blueprint, grade, experimental effect). ship= picks one ship (name, ident or type); all_modules=true adds every module of that ship, or of the current ship. Modules are those of the last loadout the game reported for that ship.",
+        description: "Owned ships, location, transfers, jump range, cargo, rebuy, value, engineering and last recorded modules. Use fit for deterministic fitting comparisons.",
         params: || {
             schema(
                 json!({
+                    "fit": {"type":"string","description":"Natural-language ship fitting request to compare with owned loadouts."},
                     "ship": { "type": "string", "description": "Only this ship: its name, ident, type (e.g. Python) or id. Default: every ship." },
                     "all_modules": { "type": "boolean", "description": "Also list every module, not only the engineered ones: of the ship picked with ship, or of the current ship." }
                 }),
@@ -2904,7 +2968,8 @@ pub static TOOLS: &[Tool] = &[
 /// One line about the commander for each question (location, ship, credits, date).
 pub fn context_line(gs: &GameState) -> String {
     let loc = &gs.location;
-    let place = match loc.station.as_ref().filter(|_| loc.docked) {
+    let place = match loc.station.as_ref().filter(|s| crate::station::station_time(gs, s).is_some()) {
+        _ if crate::station::departure(gs).is_none() => "current system unconfirmed".into(),
         Some(s) => format!("docked at {} in {}", s.name, loc.system),
         None => format!("in {} ({})", loc.system, loc.situation()),
     };
@@ -2956,8 +3021,10 @@ mod tests {
     use nexus_model::Alerts;
 
     /// A commander in Alpha flying an Anaconda with 100 t of gold aboard.
-    fn commander() -> Model {
-        let now = nexus_journal::Timestamp::now().to_iso();
+    pub(super) fn commander() -> Model {
+        commander_at(nexus_journal::Timestamp::now().to_iso())
+    }
+    fn commander_at(now:String)->Model{
         let lines = [
             format!(r#"{{ "timestamp":"{now}", "event":"Fileheader", "part":1, "language":"English/UK", "Odyssey":true, "gameversion":"4.4.1.1", "build":"r1 " }}"#),
             format!(r#"{{ "timestamp":"{now}", "event":"Commander", "FID":"F1", "Name":"Tester" }}"#),
@@ -2982,6 +3049,21 @@ mod tests {
     }
 
     #[test]
+    fn retained_system_is_not_an_implicit_search_or_answer_origin() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let tools = model_tools(commander(), &rt);
+        assert_eq!(tools.me().unwrap().pos, Some([0.; 3]));
+        assert_eq!(tools.commander().unwrap()["location"]["system"], "Alpha");
+        tools.model.write().active_mut().unwrap().journal_arrival_in_session = false;
+        let me = tools.me().unwrap();
+        assert!(me.system.is_empty() && me.pos.is_none());
+        assert!(tools.origin(&json!({}), &me).is_err());
+        assert!(tools.commander().unwrap()["location"].is_null());
+        assert!(tools.exobiology_here().is_err());
+        assert!(!context_line(tools.model.read().active().unwrap()).contains("Alpha"));
+    }
+
+    #[test]
     fn a_commander_switch_back_does_not_restore_a_previous_scope() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let mut tools = model_tools(commander(), &rt);
@@ -2996,6 +3078,31 @@ mod tests {
             tools.model.write().apply(&EventCtx { ts, name: kind, line: &line, live: true }, &event, &mut Alerts::disabled());
         }
         assert!(tools.me().is_err());
+    }
+
+    #[test]
+    fn inbound_journal_only_ask_matches_shell_before_database_ingest() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let tools = model_tools(commander(), &rt);
+        let answer = tools.call("system_info",&json!({"system":"alpha"})).unwrap();
+        assert_eq!(answer["system_address"],1001);
+        let model = tools.model.read();
+        let gs = model.active().unwrap();
+        let shell = crate::inbound::Readout::default().describe(&egui::Context::default(),None,gs);
+        assert_eq!(answer["identity"],shell);
+        assert!(shell.contains("body 0"));
+        drop(model);
+        let fixture = TempDb::new("inbound-late");
+        let db = fixture.db();
+        db.ingest(Ingest::System(nexus_galaxy::SystemUpdate {
+            id64: 1002, name: "Alpha".into(), pos: Some([8.,9.,10.]),
+            source: Source::Spansh, timestamp: nexus_journal::Timestamp::now().0, details: None,
+        }));
+        db.flush().unwrap();
+        let tools = NexusTools { db: Some(db.clone()), ..tools };
+        let late = tools.call("system_info",&json!({"system":"Alpha"})).unwrap();
+        assert_eq!(late["system_address"],1001);
+        assert_eq!(late["coords"],json!([0.,0.,0.]));
     }
 
     #[test]
@@ -3303,6 +3410,21 @@ mod tests {
     /// Every spec Ask's model is offered goes with every question, and again with each round of tool calls: they're
     /// kept in check (about four characters make a token).
     #[test]
+    fn fitting_questions_share_the_native_solver(){
+        let rt=tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let mut m=commander();
+        let hull=nexus_data::fitting::hull("anaconda").unwrap();
+        m.active_mut().unwrap().fleet.ships.get_mut(&1).unwrap().loadout_json=Some(nexus_data::fitting::Plan::stock(hull).to_loadout().to_string());
+        let tools=model_tools(m,&rt);
+        for text in ["Build me the highest engineered Caspian Explorer with max jump range and Nomad equipment","Take my current ship and optimize it.","Build a Python for cargo with a medium pad"]{
+            let (answer,_)=crate::refit::answer(text,&tools.model.read()).unwrap();
+            assert!(answer.contains("Baseline"),"{answer}");
+            if text.contains("Nomad"){assert!(answer.contains("Nomad lander"));}else{assert!(answer.contains("rebuy"),"{answer}");}
+            assert_eq!(tools.call("fleet",&json!({"fit":text})).unwrap()["assessment"],answer);
+        }
+    }
+
+    #[test]
     fn ask_specs_stay_small() {
         let size = |t: &Tool| json_len(&json!({ "name": t.name, "description": t.description, "parameters": (t.params)() }));
         for t in TOOLS {
@@ -3442,7 +3564,7 @@ mod tests {
     }
 
     /// Tools over a model alone: no database, no network (Spansh is never reached by the tools these tests call).
-    fn model_tools(m: Model, rt: &tokio::runtime::Runtime) -> NexusTools {
+    pub(super) fn model_tools(m: Model, rt: &tokio::runtime::Runtime) -> NexusTools {
         NexusTools {
             model: Arc::new(RwLock::new(m)),
             commander_scope: None,
@@ -4031,6 +4153,33 @@ mod tests {
     }
 
     #[test]
+    fn codex_tools_match_native_variant_and_workshop_without_private_rows() {
+        // The index path is process-wide. Isolate this check from other tool tests.
+        const CHILD:&str="PRAETORIUM_TEST_CODEX_TOOL";
+        if std::env::var_os(CHILD).is_none(){
+            let status=std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("codex_tools_match_native_variant_and_workshop_without_private_rows")
+                .env(CHILD,"1").status().unwrap();
+            assert!(status.success());
+            return;
+        }
+        let dir=JournalDir::new("codex-tool");
+        crate::archive::start(&dir.0);
+        crate::archive::connection().unwrap().execute(
+            "INSERT INTO facts VALUES('another','Felicity Farseer',15,'1',1,'test','private workshop note')",[]).unwrap();
+        let rt=tokio::runtime::Runtime::new().unwrap();
+        let tools=agent_tools(commander(),&rt);
+        for q in ["Felicity Farseer","hpt_mining_abrblstr_fixed_small","Price conflict","FSD Injection"]{
+            let native=crate::archive::lookup(Some(&tools.model.read()),q);
+            let reply=tools.call("knowledge",&json!({"query":q})).unwrap();
+            let rows=reply["codex"].as_array().unwrap();
+            assert!(!rows.is_empty());
+            assert_eq!(reply["codex"],json!(&native[..rows.len()]));
+            assert!(!reply.to_string().contains("private workshop note"));
+        }
+    }
+
+    #[test]
     fn scoped_journal_search_hides_other_and_unknown_owners_from_ask_and_mcp() {
         use nexus_journal::index::IndexedObservation;
         use nexus_journal::{LineSource, Timestamp};
@@ -4609,7 +4758,7 @@ mod tests {
     /// "Where did I mine Iridium?": the Rhino's mining locations, from the journal.
     #[test]
     fn mining_sites_answers_where_the_rhino_worked() {
-        let mut m = commander();
+        let mut m = commander_at("2026-10-20T09:59:00Z".into());
         let lines = [
             r#"{ "timestamp":"2026-10-20T10:03:00Z", "event":"Touchdown", "PlayerControlled":true, "StarSystem":"Alpha", "SystemAddress":1001, "Body":"Alpha 1", "BodyID":1, "OnStation":false, "OnPlanet":true, "Latitude":-12.5, "Longitude":44.1, "NearestDestination":"$SAA_Unknown_Signal:#type=$PlanetaryMiningLocation_Name;:#index=4;" }"#,
             r#"{ "timestamp":"2026-10-20T10:04:00Z", "event":"LaunchSRV", "SRVType":"mev_rhino", "Loadout":"default", "ID":53, "PlayerControlled":true }"#,
@@ -4658,8 +4807,8 @@ mod tests {
         let lines: Vec<String> = [rhino(4, 0, "iridium", "Xiridion"), rhino(5, 10, "quartzpyroxenite", "Quarzgestein XX"), rhino(6, 20, "lowtemperaturediamond", "Kaltdiamanten XX")].concat();
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let t = TempDb::new("ai-mining-sites");
-        let with_db = NexusTools { db: Some(t.db().clone()), ..model_tools(with_lines(commander(), &lines), &rt) };
-        let without_db = model_tools(with_lines(commander(), &lines), &rt);
+        let with_db = NexusTools { db: Some(t.db().clone()), ..model_tools(with_lines(commander_at("2026-10-20T09:59:00Z".into()), &lines), &rt) };
+        let without_db = model_tools(with_lines(commander_at("2026-10-20T09:59:00Z".into()), &lines), &rt);
         let locations = |tools: &NexusTools, commodity: &str| -> Vec<Value> {
             let found = tools.call("mining_sites", &json!({ "commodity": commodity })).unwrap();
             found["sites"].as_array().unwrap().iter().map(|s| s["mining_location"].clone()).collect()
@@ -4753,7 +4902,7 @@ mod tests {
         assert_eq!(a5a["footfall"]["status"], "footfalled");
         assert_eq!(a5a["footfall"]["as_of"], "24 hours ago");
         assert_eq!(a5a["first_logged_bonus_likely"], false);
-        assert_eq!(bodies[2]["footfall"]["source"], "your journal");
+        assert_eq!(bodies[2]["footfall"]["source"], "shared journal history");
         assert!(bodies[2].get("bio_signals").is_none());
         let notes = out["notes"].to_string();
         assert!(notes.contains("EDDN") && notes.contains("Spansh is unavailable"), "{notes}");
@@ -4815,7 +4964,7 @@ mod tests {
         let p = Planet { id: 1, db: Some(&ours), sp: None, own: None };
         assert_eq!(Footfall::local(&p, true), Footfall::Populated, "populated beats everything");
         let local = Footfall::local(&p, false);
-        assert_eq!(local.json(), json!({ "status": "not footfalled", "as_of": "2 hours ago", "source": "your journal" }));
+        assert_eq!(local.json(), json!({ "status": "not footfalled", "as_of": "2 hours ago", "source": "shared journal history" }));
         assert_eq!(local.footfalled(), Some(false));
         // Spansh only knows the body from before Odyssey and nothing local is newer.
         let old = spansh(Some(1_558_000_000)); // May 2019

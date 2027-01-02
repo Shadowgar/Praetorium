@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 pub enum Tab {
     #[default]
     Fights,
+    Encounters,
     Guide,
 }
 
@@ -106,25 +107,36 @@ struct Asked {
 }
 
 pub struct CombatUi {
+    pub claim_kind: Option<bool>,
+    reveal_claims: bool,
     pub tab: Tab,
     scan: Slot<Result<ConflictScan, String>>,
     asked: Option<(Asked, Instant)>,
 }
 
 impl CombatUi {
+    pub(crate) fn inspect_claims(&mut self, kind: Option<bool>) {
+        self.tab = Tab::Encounters;
+        self.claim_kind = kind;
+        self.reveal_claims = true;
+    }
+
     pub fn retire_commander_results(&mut self) {
+        self.reveal_claims = false;
+        self.claim_kind = None;
         self.scan = Slot::default();
         self.asked = None;
     }
 
     /// `tab` from the command line (`guide` opens How to fight legally).
     pub fn new(tab: Option<&str>) -> CombatUi {
-        CombatUi { tab: if tab == Some("guide") { Tab::Guide } else { Tab::Fights }, scan: Slot::default(), asked: None }
+        CombatUi { claim_kind: None, reveal_claims: false, tab: if tab == Some("guide") { Tab::Guide } else { Tab::Fights }, scan: Slot::default(), asked: None }
     }
 }
 
 /// What the page asks the app to do.
 pub enum CombatAction {
+    ReviewLoadout,
     /// Plot a route to this system (Navigation).
     PlotTo(String),
 }
@@ -133,18 +145,296 @@ pub enum CombatAction {
 const REFRESH: Duration = Duration::from_secs(60);
 
 pub fn show(ui: &mut Ui, gs: &GameState, db: Option<&GalaxyDb>, feed: crate::market::EddnReception, st: &mut CombatUi) -> Option<CombatAction> {
+    let reveal = std::mem::take(&mut st.reveal_claims);
     st.scan.tick_result();
-    if let Some(t) = widgets::tabs(ui, st.tab, &[(Tab::Fights, "Fights near you"), (Tab::Guide, "How to fight legally")]) {
+    if let Some(t) = widgets::tabs(ui, st.tab, &[(Tab::Fights, "Fights near you"), (Tab::Encounters, "Session claims"), (Tab::Guide, "How to fight legally")]) {
         st.tab = t;
+    }
+    if st.tab == Tab::Encounters && ui.link("Review combat loadout in Fleet").on_hover_text("Keeps an open plan. Otherwise starts with the current ship, if recorded.").clicked() {
+        return Some(CombatAction::ReviewLoadout);
     }
     ui.add_space(10.0);
     match st.tab {
         Tab::Fights => fights(ui, gs, db, feed, st),
+        Tab::Encounters => {
+            encounters(ui, gs, &mut st.claim_kind, reveal);
+            None
+        }
         Tab::Guide => {
             guide(ui, gs);
             None
         }
     }
+}
+
+use crate::widgets::credits;
+use nexus_model::finance::Claims;
+
+pub(crate) fn claim(c: &Claims) -> String {
+    let recorded = if c.awarded > 0 {
+        format!("{} awarded since last settlement", credits(c.awarded))
+    } else {
+        "No new award recorded".into()
+    };
+    let paid = if c.redeemed > 0 {
+        format!(" · {} redeemed in records", credits(c.redeemed))
+    } else {
+        String::new()
+    };
+    format!(
+        "{recorded}{paid}{}",
+        if c.uncertain {
+            " · residual unknown"
+        } else {
+            ""
+        }
+    )
+}
+
+#[derive(Debug, PartialEq)]
+struct Encounter {
+    at: Timestamp,
+    bond: bool,
+    redeemed: bool,
+    amount: i64,
+    ship: Option<u64>,
+}
+
+fn records(gs: &GameState, filter: Option<bool>) -> Vec<Encounter> {
+    use nexus_model::history::{Deed, LedgerCategory};
+    let awards = gs.session_deeds().filter_map(|d| {
+        let Deed::Kill { reward, bond } = d.deed else { return None };
+        Some(Encounter { at: d.ts, bond, redeemed: false, amount: reward, ship: d.ship })
+    });
+    let receipts = gs.session_ledger().filter_map(|e| {
+        let bond = match e.category {
+            LedgerCategory::Bounties => false,
+            LedgerCategory::CombatBonds => true,
+            _ => return None,
+        };
+        Some(Encounter { at: e.ts, bond, redeemed: true, amount: e.amount, ship: None })
+    });
+    let mut rows: Vec<_> = awards.chain(receipts).filter(|e| filter.is_none_or(|b| b == e.bond)).collect();
+    rows.sort_by_key(|e| std::cmp::Reverse(e.at));
+    rows
+}
+
+fn costs_and_contracts(ui: &mut Ui, gs: &GameState, now: Timestamp) {
+    use nexus_model::{history::LedgerCategory as C, finance::Purpose};
+    let mut amounts = [0i64; 6];
+    let mut unknown = 0;
+    for entry in gs.session_ledger() {
+        let index = match entry.category {
+            C::Repairs => 0,
+            C::Ammo => 1,
+            C::Rebuy => 2,
+            C::Fines => 3,
+            _ if entry.purpose == Purpose::DeliveryFee => 4,
+            C::Missions if entry.amount > 0 => 5,
+            _ => continue,
+        };
+        if entry.amount == 0 { unknown += 1; }
+        if index == 5 || entry.amount < 0 {
+            amounts[index] = amounts[index].saturating_add(entry.amount.saturating_abs());
+        }
+    }
+    ui.collapsing("Session costs and mission receipts", |ui| {
+        footnote(ui, "All activities in this session. No combat profit is inferred. Restock can include limpets and vehicles.");
+        for (label, value) in ["Repairs", "Ammo and restock", "Rebuys", "Fines and bounties paid", "Delivery fees", "Mission payments"]
+            .into_iter().zip(amounts)
+        {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(label);
+                ui.strong(if value > 0 { credits(value) } else { "None recorded".into() });
+            });
+        }
+        if unknown > 0 { ui.label(format!("{unknown} events without a confirmed amount")); }
+    });
+    let mut missions = gs.missions.active.values().filter(|m| m.is_massacre() && !m.redirected
+        && m.expiry.is_none_or(|expiry| expiry > now)).peekable();
+    if missions.peek().is_some() {
+        ui.collapsing("Pending massacre rewards", |ui| {
+            footnote(ui, "Local kill estimates can overlap. These offers are excluded from receipts until the journal reports completion.");
+            for m in missions {
+                let reward = m.reward.filter(|r| *r > 0).map_or_else(|| "Reward unknown".into(), credits);
+                let expiry = m.expiry.map_or_else(|| "Deadline unknown".into(), |t| t.to_local_string("Due %d %b %H:%M"));
+                ui.label(format!("{} · {} · {} · {reward} · {expiry}", m.title, m.faction, m.destination_system.as_deref().unwrap_or("Destination unknown")));
+                if m.kills_remaining() == 0 { ui.label("Estimated target reached. Check the mission panel."); }
+                else { ui.label(format!("Estimated remaining · {}", m.kills_remaining())); }
+            }
+        });
+    }
+}
+
+/// Rows are newest first. Exclude isolated kills and long gaps from the
+/// observed cadence, and keep the entire recorded wall interval separately.
+fn pace(rows: &[Encounter], start: Timestamp, end: Timestamp, gap: i64) -> (u64, i64, u64, i64) {
+    let mut previous: Option<Timestamp> = None;
+    let (mut count, mut intervals, mut seconds) = (0, 0, 0i64);
+    for row in rows.iter().filter(|r| !r.redeemed && r.at >= start && r.at <= end) {
+        count += 1;
+        if let Some(later) = previous {
+            let elapsed = later.secs_since(row.at);
+            if elapsed > 0 && elapsed <= gap {
+                intervals += 1;
+                seconds = seconds.saturating_add(elapsed);
+            }
+        }
+        previous = Some(row.at);
+    }
+    (count, end.secs_since(start).max(0), intervals, seconds)
+}
+
+fn pacing(ui: &mut Ui, gs: &GameState, rows: &[Encounter]) {
+    ui.collapsing("Encounter pace and planning assumptions", |ui| {
+        let id = ui.id().with((&gs.cmdr.fid, gs.session.start));
+        let (mut gap, mut travel, mut collection) = ui.data_mut(|data| data.get_temp::<(i64, i64, i64)>(id)).unwrap_or((5, 0, 0));
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Count gaps up to");
+            ui.add(egui::DragValue::new(&mut gap).range(1..=60).suffix(" min"));
+        });
+        let (n, wall, intervals, active) = pace(rows, gs.session.start, gs.session.end.unwrap_or(gs.last_event), gap * 60);
+        if wall > 0 {
+            ui.label(format!("{n} encounters · {:.1} recorded minutes · {:.1} per wall hour", wall as f64 / 60.0, n as f64 * 3600.0 / wall as f64));
+        }
+        if active > 0 {
+            ui.label(format!("{intervals} short gaps · {:.1} estimated active minutes · {:.1} intervals per active hour",
+                active as f64 / 60.0, intervals as f64 * 3600.0 / active as f64));
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Travel");
+                ui.add(egui::DragValue::new(&mut travel).range(0..=1440).suffix(" min"));
+                ui.label("Collection and turn-in");
+                ui.add(egui::DragValue::new(&mut collection).range(0..=1440).suffix(" min"));
+            });
+            for stack in gs.missions.massacre_stacks_at(gs.session.end.unwrap_or_else(Timestamp::now)) {
+                if stack.kills_remaining <= 0 { continue; }
+                let minutes = |seconds: i64, events: u64| seconds as f64 * stack.kills_remaining as f64 / (60.0 * events as f64) + (travel + collection) as f64;
+                let a = minutes(active, intervals);
+                let b = minutes(wall, n);
+                ui.label(format!("{} · {:.0}–{:.0} min for {} eligible kills at these two rates", stack.target_faction, a.min(b), a.max(b), stack.kills_remaining));
+            }
+        } else {
+            ui.label("Two distinct encounter times inside the gap limit are needed for active pace.");
+        }
+        footnote(ui, "Uses the selected award types through the last journal observation. The estimate assumes each future kill qualifies. Travel and collection start at zero. Check target eligibility and deadlines in Missions.");
+        ui.data_mut(|data| data.insert_temp(id, (gap, travel, collection)));
+    });
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct TargetScan {
+    pub at: Timestamp,
+    pub title: String,
+    pub legal: String,
+    pub stage: String,
+    pub faction: Option<String>,
+    pub mission: Option<String>,
+    pub shields: Option<bool>,
+}
+
+pub(crate) fn target_scan(gs: &GameState, now: Timestamp) -> Option<TargetScan> {
+    use nexus_journal::companion::{flags, ReportedVehicle};
+    let (at, scan) = gs.ship_target.as_ref()?;
+    let system = crate::station::departure(gs)?;
+    if !scan.target_locked || !gs.in_own_main_ship() || !gs.journal_arrival_in_session
+        || *at < gs.location.last_arrival.max(gs.session.start) || at.is_zero()
+        || !(0..=crate::core::cockpit::RECENT_SECONDS).contains(&now.secs_since(*at))
+    { return None; }
+    let faction = scan.faction.clone().filter(|s| !s.trim().is_empty());
+    let mission = faction.as_ref().and_then(|target| {
+        let mut related = gs.missions.active.values().filter(|m| m.is_massacre() && !m.details_unknown
+            && !m.redirected && m.accepted <= *at && m.expiry.is_some_and(|t| t > now)
+            && !m.faction.trim().is_empty() && m.target_faction.as_ref() == Some(target)
+            && m.destination_system.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(system))
+            && m.target.as_ref().is_none_or(|pilot| Some(pilot) == scan.pilot_name.as_ref()));
+        let m = related.next()?;
+        if related.next().is_some() { return Some("Several possible missions · verify in Missions".into()); }
+        Some(if m.target_reached() { "Estimated count reached · verify hand-in".into() }
+            else { format!("Possible mission · {} kills left by estimate", m.kills_remaining()) })
+    });
+    let shields = gs.status.as_ref().filter(|s| s.reported_vehicle() == ReportedVehicle::MainShip
+        && s.timestamp >= gs.location.last_arrival.max(gs.session.start) && s.timestamp > gs.fleet.measurements.since
+        && (0..=crate::core::cockpit::RECENT_SECONDS).contains(&now.secs_since(s.timestamp)))
+        .map(|s| s.has(flags::SHIELDS_UP));
+    let title = scan.ship_localised.as_ref().or(scan.ship.as_ref()).filter(|s| !s.trim().is_empty())
+        .cloned().unwrap_or_else(|| "Ship unknown".into());
+    Some(TargetScan {
+        at: *at, title, faction, mission, shields,
+        legal: scan.legal_status.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| "Legal status unknown".into()),
+        stage: scan.scan_stage.map_or_else(|| "Stage unknown".into(), |s| format!("Scan stage {s}")),
+    })
+}
+
+fn encounters(ui: &mut Ui, gs: &GameState, filter: &mut Option<bool>, reveal: bool) {
+    let area = egui::ScrollArea::vertical().id_salt(("combat-claims", gs.session.start, *filter));
+    let area = if reveal { area.vertical_scroll_offset(0.) } else { area };
+    area.show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            for (value, label) in [(None, "All claims"), (Some(false), "Bounties"), (Some(true), "Combat bonds")] {
+                ui.selectable_value(filter, value, label);
+            }
+        });
+        if gs.session.start.is_zero() { ui.label("Waiting for a journal session."); return; }
+        if let Some(target) = target_scan(gs, Timestamp::now()) {
+            card(ui, "Latest target scan", |ui| {
+                ui.label(format!("{} · {} · {} · {}", target.at.to_local_string("%H:%M:%S"), target.title, target.stage, target.legal));
+                if let Some(faction) = target.faction { ui.label(faction); }
+                if let Some(progress) = target.mission { ui.label(progress); }
+                footnote(ui, "Verify the current target and legal status in game. A scan does not confirm mission credit.");
+            });
+        } else { footnote(ui, "No recent confirmed target lock."); }
+        for (bond, label, data) in [(false, "Bounties", &gs.financial.session_bounties), (true, "Combat bonds", &gs.financial.session_bonds)] {
+            if filter.is_none_or(|v| v == bond) {
+                card(ui, label, |ui| { ui.label(claim(data)); });
+            }
+        }
+        footnote(ui, "Awards record encounters. Only redeemed vouchers count as cash. A redemption may cover several factions or earlier sessions. Verify claims and contract progress in game.");
+        if *filter != Some(false) && !gs.financial.conflict_awards.is_empty() {
+            ui.collapsing("Bond factions this session", |ui| {
+                for award in gs.financial.conflict_awards.iter().rev() {
+                    ui.label(format!("{} · {} · {} against {} · {}", award.at.to_local_string("%H:%M:%S"),
+                        award.system, award.issuer, award.victim, credits(award.reward)));
+                }
+                footnote(ui, "Only awards with confirmed system and both factions appear here. See the local faction report for conflicts.");
+            });
+        }
+        costs_and_contracts(ui, gs, gs.session.end.unwrap_or_else(Timestamp::now));
+        let rows = records(gs, *filter);
+        pacing(ui, gs, &rows);
+        if rows.is_empty() { ui.label("No matching events recorded in this session."); }
+        for row in rows {
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                ui.label(row.at.to_local_string("%d %b %H:%M:%S"));
+                ui.strong(if row.bond { "Combat bond" } else { "Bounty" });
+                ui.label(if row.redeemed { "Redeemed" } else { "Awarded" });
+                ui.label(if row.amount > 0 { credits(row.amount) } else { "Amount unconfirmed".into() });
+                if let Some(ship) = row.ship { ui.label(format!("Ship {ship}")); }
+            });
+        }
+    });
+}
+
+#[test]
+fn encounter_records_bound_sessions_and_do_not_assign_receipts_to_kills() {
+    use nexus_model::history::{Deed, DeedRecord, LedgerEntry, LedgerCategory};
+    let mut gs = GameState::default();
+    gs.session.start = Timestamp(5);
+    gs.session.end = Some(Timestamp(10));
+    for t in [4, 5, 7, 11] {
+        gs.history.deeds.push(DeedRecord { ts: Timestamp(t), deed: Deed::Kill { reward: 100, bond: t == 7 }, ship: Some(8) });
+    }
+    gs.history.ledger.push(LedgerEntry { ts: Timestamp(10), ship: Some(9), category: LedgerCategory::Bounties,
+        amount: 450, note: String::new(), purpose: Default::default() });
+    let bounty = records(&gs, Some(false));
+    assert_eq!(bounty.len(), 2);
+    assert!(bounty[0].redeemed && bounty[0].ship.is_none() && bounty[0].amount == 450);
+    assert_eq!(bounty[1].ship, Some(8));
+    assert_eq!(records(&gs, Some(true)).len(), 1);
+    let all = records(&gs, None);
+    assert_eq!(all.len(), 3);
+    assert_eq!(pace(&all, Timestamp(5), Timestamp(10), 2), (2, 5, 1, 2));
+    assert_eq!(pace(&all, Timestamp(5), Timestamp(10), 1), (2, 5, 0, 0));
 }
 
 fn fights(ui: &mut Ui, gs: &GameState, db: Option<&GalaxyDb>, feed: crate::market::EddnReception, st: &mut CombatUi) -> Option<CombatAction> {
@@ -159,11 +449,21 @@ fn fights(ui: &mut Ui, gs: &GameState, db: Option<&GalaxyDb>, feed: crate::marke
         prefs.store(ui);
     }
 
+    if crate::station::departure(gs).is_none() {
+        st.retire_commander_results();
+        footnote(ui, if gs.location.hyperspace {
+            "In transit · nearby conflict search resumes after arrival."
+        } else {
+            "Nearby conflict search resumes when the journal confirms your system."
+        });
+        return None;
+    }
     let Some(db) = db else {
+        st.retire_commander_results();
         empty(ui, icon::DATABASE, "The galaxy database isn't open", "Wars are looked up in Praetorium's galaxy database, which couldn't be opened. Market › Database says why.");
         return action;
     };
-    let asked = Asked { system: gs.location.system.clone(), address: gs.location.system_address, pos: gs.location.star_pos, prefs };
+    let asked = Asked { system: gs.location.system.clone(), address: gs.location.system_address, pos: crate::station::departure_pos(gs), prefs };
     if st.asked.as_ref().is_some_and(|(a, _)| *a != asked) {
         st.retire_commander_results();
     }
@@ -172,7 +472,8 @@ fn fights(ui: &mut Ui, gs: &GameState, db: Option<&GalaxyDb>, feed: crate::marke
     let stale = st.asked.is_none() || retry || (!failed && st.asked.as_ref().is_some_and(|(_, at)| at.elapsed() >= REFRESH));
     if stale && !st.scan.busy() && !asked.system.is_empty() {
         let (db, system, address, pos) = (db.clone(), asked.system.clone(), asked.address, asked.pos);
-        if retry { st.scan.last = None; }
+        // A previous scan can be outside the selected age window during refresh.
+        st.scan.last = None;
         st.scan.run(ui.ctx(), move || {
             let origin = match pos {
                 Some(p) => Some(p),
@@ -235,7 +536,14 @@ fn list(ui: &mut Ui, gs: &GameState, scan: &ConflictScan, prefs: CombatPrefs) ->
     let mut action = None;
     // The current system is shown above, from the journal, unless someone has reported it since you arrived.
     let journal = gs.location.info.updated.0;
-    let hits: Vec<&ConflictHit> = scan.hits.iter().filter(|h| h.system_id64 != gs.location.system_address || h.updated_unix > journal).collect();
+    let local = |hit: &ConflictHit| {
+        if hit.system_id64 != 0 && gs.location.system_address != 0 {
+            hit.system_id64 == gs.location.system_address
+        } else {
+            !hit.system.trim().is_empty() && hit.system.eq_ignore_ascii_case(&gs.location.system)
+        }
+    };
+    let hits: Vec<&ConflictHit> = scan.hits.iter().filter(|h| !local(h) || h.updated_unix > journal).collect();
     let here = scan.hits.len() > hits.len();
     let within = match prefs.range.ly() {
         Some(ly) => format!("within {ly:.0} ly"),
@@ -279,7 +587,7 @@ fn list(ui: &mut Ui, gs: &GameState, scan: &ConflictScan, prefs: CombatPrefs) ->
         cards(ui, 2, 430.0, |c| {
             for hit in &hits {
                 c.add(|ui| {
-                    if let Some(a) = fight_card(ui, hit, false) {
+                    if let Some(a) = fight_card(ui, hit, if local(hit) { Report::LocalDatabase } else { Report::Nearby }) {
                         action = Some(a);
                     }
                 });
@@ -333,7 +641,14 @@ fn status_badge(status: ConflictStatus) -> (&'static str, Color32, &'static str)
 const DAYS_TIP: &str = "A conflict lasts up to seven days. Each day goes to the side that did more for itself (conflict zones won, bonds, missions), and it ends early once the other side can no longer catch up: usually when one side has won four days. Even days won at the end is a draw.";
 
 /// One fight: what, where, who, the score, and a route there.
-fn fight_card(ui: &mut Ui, hit: &ConflictHit, here: bool) -> Option<CombatAction> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Report {
+    Journal,
+    LocalDatabase,
+    Nearby,
+}
+
+fn fight_card(ui: &mut Ui, hit: &ConflictHit, report: Report) -> Option<CombatAction> {
     let mut action = None;
     widgets::card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -342,8 +657,9 @@ fn fight_card(ui: &mut Ui, hit: &ConflictHit, here: bool) -> Option<CombatAction
             badge(ui, hit.kind.label(), kind_color(hit.kind)).on_hover_text(kind_tip(hit.kind));
             let (text, color, tip) = status_badge(hit.status);
             badge(ui, text, color).on_hover_text(tip);
-            if here {
-                ui.label(RichText::new("You're here · Journal").font(display(size::CALLOUT)).color(pal::accent()));
+            if report != Report::Nearby {
+                let label = if report == Report::Journal { "You're here · Journal" } else { "Current system · Database" };
+                ui.label(RichText::new(label).font(display(size::CALLOUT)).color(pal::accent()));
             } else {
                 ui.label(RichText::new(format!("{:.1} ly", hit.distance_ly)).font(display(size::CALLOUT)).color(pal::text()));
             }
@@ -367,11 +683,11 @@ fn fight_card(ui: &mut Ui, hit: &ConflictHit, here: bool) -> Option<CombatAction
             });
         }
         let when = widgets::ago(Timestamp(hit.updated_unix));
-        about.push(if here { format!("as of your arrival, {when}") } else { format!("Database · reported {when}") });
+        about.push(if report == Report::Journal { format!("as of your arrival, {when}") } else { format!("Database · reported {when}") });
         ui.label(RichText::new(about.join(" · ")).size(size::FOOTNOTE).color(pal::dim()));
         ui.add_space(6.0);
         sides(ui, hit);
-        if !here {
+        if report == Report::Nearby && !hit.system.trim().is_empty() {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if primary_button(ui, &format!("{}  Plot route", icon::NAVIGATION_ARROW)).on_hover_text("Plan the route on the Navigation page").clicked() {
@@ -465,7 +781,7 @@ fn faction_tip(s: &ConflictSide) -> String {
 /// place it is.
 fn here(ui: &mut Ui, gs: &GameState) {
     let loc = &gs.location;
-    if loc.system.is_empty() {
+    if loc.system.is_empty() || loc.hyperspace {
         return;
     }
     let info = &loc.info;
@@ -563,7 +879,7 @@ fn here(ui: &mut Ui, gs: &GameState) {
         cards(ui, 2, 430.0, |c| {
             for hit in &conflicts {
                 c.add(|ui| {
-                    fight_card(ui, hit, true);
+                    fight_card(ui, hit, Report::Journal);
                 });
             }
         });
@@ -585,11 +901,13 @@ const CRIMINAL_HERE: &str = "Criminal factions enforce their own laws with fines
 /// and zones of one intensity share theirs, so how many there are isn't known.)
 fn combat_signals(gs: &GameState) -> Vec<String> {
     let Some(sys) = gs.exploration.current_system() else { return Vec::new() };
-    if sys.address != gs.location.system_address {
+    if gs.location.hyperspace || sys.address == 0 || sys.address != gs.location.system_address
+        || (!sys.name.is_empty() && !sys.name.eq_ignore_ascii_case(&gs.location.system))
+    {
         return Vec::new();
     }
     // Odyssey writes a system's signals just before the jump that reaches it.
-    let since = Timestamp(gs.location.last_arrival.0 - 120);
+    let since = Timestamp(gs.location.last_arrival.0.saturating_sub(120));
     let mut out: Vec<String> = Vec::new();
     for s in sys.signals.iter().filter(|s| s.ts >= since) {
         // The key starts with the journal's own name for the signal: its symbol, the same in every game language.
@@ -759,7 +1077,7 @@ const WHERE: &[Topic] = &[
         title: "Combat missions",
         lead: "Massacre and assassination missions name your targets. Read the details before you accept.",
         points: &[
-            "Pirate massacre targets are Wanted, so killing them is legal. Massacre missions from several factions against the same target faction all count each kill: the Missions page counts the stack.",
+            "Verify Wanted status and mission eligibility in the game. Missions estimates progress by issuer, target faction, system and named pilot.",
             "Read the mission terms and the in-game target status. Law & Disorder suppresses crimes for lawful massacre and assassination missions.",
             "Massacre missions for a side in a war are done in that war's conflict zones.",
         ],
@@ -961,7 +1279,9 @@ mod tests {
 #[cfg(test)]
 #[test]
 fn design_02b_04_filters_and_guide() {
-    let gs = GameState::default();
+    let mut gs = GameState::default();
+    gs.location.system = "Sol".into();
+    gs.journal_arrival_in_session = true;
     let mut st = CombatUi::new(None);
     let mut prefs = CombatPrefs::default();
     let mut screen = crate::interaction::Screen::new(490.0, 370.0);
@@ -983,6 +1303,24 @@ fn design_02b_04_filters_and_guide() {
     screen.rect("The galaxy database isn't open");
     assert_eq!(prefs, CombatPrefs { range: Range::Anywhere, fresh: Fresh::Week, elections: true });
     assert_eq!(st.tab, Tab::Fights);
+}
+
+#[test]
+fn session_claims_offers_fleet_without_a_database() {
+    let gs = GameState::default();
+    let mut st = CombatUi::new(None);
+    st.inspect_claims(Some(true));
+    st.inspect_claims(None);
+    assert!(st.claim_kind.is_none() && st.reveal_claims);
+    let mut screen = crate::interaction::Screen::new(490., 370.);
+    let mut opened = false;
+    let mut draw = |ui: &mut Ui| {
+        opened |= matches!(show(ui, &gs, None, crate::market::EddnReception::DatabaseUnavailable, &mut st),
+            Some(CombatAction::ReviewLoadout));
+    };
+    screen.settle(&mut draw);
+    screen.click("Review combat loadout in Fleet", &mut draw);
+    assert!(opened && !st.reveal_claims);
 }
 
 #[cfg(test)]
@@ -1013,7 +1351,7 @@ fn design_02b_04_reports_and_actions() {
         });
     }
     scan.total = scan.hits.len();
-    screen.settle(|ui| { fight_card(ui, &scan.hits[0], true); });
+    screen.settle(|ui| { fight_card(ui, &scan.hits[0], Report::Journal); });
     screen.rect("You're here · Journal");
     screen.rect("Active");
     assert!(screen.find("Plot route").is_none());
@@ -1037,4 +1375,18 @@ fn design_02b_04_reports_and_actions() {
     screen.scroll(220.0, 160.0, 20000.0, &mut draw);
     screen.rect("Sector 02");
     assert!(matches!(action, Some(CombatAction::PlotTo(name)) if name == "Sector 02"));
+    scan.hits.truncate(1);
+    scan.total = 1;
+    scan.hits[0].updated_unix = 101;
+    screen.settle(|ui| { list(ui, &gs, &scan, prefs); });
+    screen.rect("Current system · Database");
+    assert!(screen.find("Plot route").is_none());
+    gs.location.hyperspace = true;
+    let mut st = CombatUi::new(None);
+    st.scan.last = Some(Ok(scan));
+    screen.settle(|ui| {
+        show(ui, &gs, None, crate::market::EddnReception::DatabaseUnavailable, &mut st);
+    });
+    screen.rect("In transit");
+    assert!(st.scan.last.is_none() && screen.find("Sector 01").is_none());
 }

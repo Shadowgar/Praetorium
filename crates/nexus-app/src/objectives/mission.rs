@@ -4,6 +4,7 @@ use nexus_journal::Timestamp;
 use serde::{Deserialize, Serialize};
 
 pub(crate) mod commerce;
+pub(in crate::objectives) mod extraction;
 pub(super) mod journal;
 pub(super) mod outcome;
 pub(super) mod recovery;
@@ -202,6 +203,9 @@ pub(super) struct Observed {
     pub variant: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     commerce: Option<commerce::Receipt>,
+    // Earlier journal lines in the same bounded market subtotal.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    folded: Vec<[u8; 32]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -219,6 +223,7 @@ pub(super) struct Accepted {
     pub state: Lifecycle,
     pub steps: Vec<Step>,
     pub outcome: Option<outcome::Track>,
+    pub extraction: Option<extraction::Progress>,
 }
 
 const CARGO_ATTRIBUTION_INTERRUPTED: &str =
@@ -231,17 +236,87 @@ pub(crate) struct RewardRow {
     pub basis: String,
 }
 
+#[derive(Default)]
+pub(crate) struct Settlement {
+    pub work_time: Option<String>,
+    pub recorded_expenses: Option<String>,
+    pub net_rate: Option<String>,
+}
+
+/// The next unverified task in an accepted plan. Never infer a leg from
+/// a recommendation, the current location or the companion route cursor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MissionLeg {
+    // Reject a stale handoff even when two scopes reuse the same plan IDs.
+    activation: ([u8;16],[u8;32]),
+    pub objective: Id,
+    pub version: (u8, i64),
+    pub system: String,
+    pub site: String,
+    pub task: &'static str,
+    pub stop: Option<crate::station::Stop>,
+}
+
+impl MissionLeg {
+    pub(crate) fn target(&self) -> String {
+        format!("{} · {}", self.system, self.site)
+    }
+}
+
 pub(crate) struct MissionView {
+    pub leg: Option<MissionLeg>,
+    pub confirmed: usize,
+    pub last_confirmed: Option<(&'static str, Timestamp)>,
+    pub settlement: Settlement,
+    pub destination: String,
+    pub blocked: bool,
+    pub suspended: bool,
+    pub historical: bool,
     pub status: String,
     pub completed: bool,
     pub action: Option<String>,
     pub progress: Vec<String>,
     pub rewards: Vec<String>,
     pub reward_rows: Vec<RewardRow>,
+    pub trade: bool,
+    pub acquisition_cost: Option<u64>,
+    pub held_cost: Option<(u64,u64)>,
+    pub gross_sale: Option<u64>,
     pub timeline: Vec<TimelineStep>,
     pub analyses: Vec<(String, Timestamp)>,
     pub finish_early: bool,
     pub collection: Option<String>,
+}
+
+impl MissionView {
+    pub(crate) fn current_stop(&self) -> String {
+        match self.leg.as_ref().filter(|_| self.trade) {
+            Some(leg) => format!("{} · {}", leg.task, leg.target()),
+            None => self.status.clone(),
+        }
+    }
+
+    pub(crate) fn route_warning(&self, end: &str) -> Option<String> {
+        let leg = self.leg.as_ref()?;
+        (!end.is_empty() && !leg.system.eq_ignore_ascii_case(end)).then(|| {
+            format!(
+                "Route ends at {end}. The accepted stop is {}. Review the route before departure.",
+                leg.target()
+            )
+        })
+    }
+
+    pub(crate) fn journal_summary(&self) -> String {
+        let mut line = format!(
+            "Journal {}/{} steps verified",
+            self.confirmed,
+            self.timeline.len()
+        );
+        if let Some((label, at)) = self.last_confirmed {
+            line.push_str(&format!(" / {label} / {}", at.to_iso()));
+        }
+        line
+    }
 }
 
 impl Target {
@@ -258,7 +333,7 @@ impl Choice {
         }
     }
 
-    pub(super) fn opportunity_id(&self) -> String {
+    pub(crate) fn opportunity_id(&self) -> String {
         if let Provenance::Trade { route } = &self.provenance {
             return route.key();
         }
@@ -284,8 +359,8 @@ impl Choice {
             Activity::SurveyAndSample if self.collection().is_some() => "Survey, map and collect the listed species",
             Activity::SurveyAndSample => "Survey, map and analyse a species",
             Activity::Mapping => "Map this body",
-            Activity::Trade => "Buy and deliver cargo",
-            Activity::Mining => "Mine and deliver one tonne",
+            Activity::Trade => "Buy and sell cargo",
+            Activity::Mining => "Mine and deliver cargo",
         }
     }
 
@@ -296,18 +371,59 @@ impl Choice {
         }
     }
 
+    pub(crate) fn matches_income_draft(&self, draft:&super::Draft)->bool {
+        use super::goal::{IncomeDomain as D, IncomeIntent};
+        let domain=match self.activity {
+            Activity::Trade=>D::Trading, Activity::Mining=>D::Mining,
+            Activity::Survey | Activity::Mapping=>D::Exploration, Activity::SurveyAndSample=>D::Exobiology,
+        };
+        self.valid() && draft.criterion==super::Criterion::OngoingIncome && draft.steps.is_empty()
+            && IncomeIntent::from_draft(draft).is_some_and(|i| i.unresolved.is_empty()
+                && i.mining_tonnes.is_none_or(|n| matches!(&self.provenance, Provenance::Trade { route } if route.mining && route.tonnes == n))
+                && i.destination.as_ref().is_some_and(|s|s.eq_ignore_ascii_case(self.system_name()))
+                && D::ALL.into_iter().all(|d|i.allows(d)==(d==domain)))
+    }
+
+    fn full_quantity(&self, step: &Step) -> bool {
+        if let Provenance::Trade { route } = &self.provenance && matches!(step.task, Task::Acquire | Task::Sell) {
+            return step.totals().is_some_and(|(qty,_)| qty == route.tonnes);
+        }
+        true
+    }
+
+    pub(crate) fn journal_conditions(&self)->&'static str {
+        match self.activity {
+            Activity::Trade=>"Journal confirmation requires the specified purchase and matching sale at the named markets on the selected hull. Confirm the delivery docking when travelling.",
+            Activity::Mining=>"Journal confirmation requires arrival at the ring, refining the named commodity, delivery docking and its matching market sale.",
+            Activity::SurveyAndSample=>"Journal confirmation requires arrival, body survey, mapping and analysis of the listed species. Verify the separate Vista Genomics receipt for earnings.",
+            Activity::Survey=>"Journal confirmation requires arrival, survey and mapping of the target body. Verify the separate cartographic sale for earnings.",
+            Activity::Mapping=>"Journal confirmation requires a mapping event for this body. Verify the separate cartographic sale for earnings.",
+        }
+    }
+
     pub(crate) fn preview_steps(&self) -> impl Iterator<Item = String> {
         self.tasks().iter().map(|task| {
             if let Provenance::Trade { route } = &self.provenance {
                 match task {
+                    Task::Pickup if route.mining => return format!("{} Travel to {} in {}. Keep {} t of existing {} separate.",route.preparation(),route.pickup.station,route.pickup.system,route.reserved,route.commodity),
                     Task::Pickup => return format!("Travel to {} in {}.", route.pickup.station, route.pickup.system),
+                    Task::Acquire if route.mining => return format!("Extract and refine {} t {} at {} in {}.", route.tonnes, route.commodity, route.pickup.station, route.pickup.system),
+                    Task::Acquire => return format!("Confirm stock and buy {} t {} at {} in {}.", route.tonnes, route.commodity, route.pickup.station, route.pickup.system),
                     Task::Deliver => return format!("Deliver the cargo to {} in {}.", route.delivery.station, route.delivery.system),
+                    Task::Sell => return format!("Sell {} t {} at {} and check the journal receipt.", route.tonnes, route.commodity, route.delivery.station),
                     _ => {}
                 }
             }
             match task {
-                Task::Arrive => "Travel to the target system.",
-                Task::Survey => "Resolve and verify the target body.",
+                Task::Arrive => {
+                    let mut step = format!("Travel to {}.", self.target.system);
+                    if let Provenance::Search { summary, .. } = &self.provenance {
+                        step.push(' ');
+                        step.push_str(summary);
+                    }
+                    return step;
+                }
+                Task::Survey => return format!("Resolve and verify {}.", self.target.body),
                 Task::Map => "Map the body with the Detailed Surface Scanner.",
                 Task::Sample if let Some(scope) = self.collection() => {
                     let basis = if scope.predicted { "Predicted" } else { "Community-recorded" };
@@ -398,6 +514,16 @@ impl Memory {
         })
     }
 
+    /// Only unfinished commitments may drive current instructions.
+    pub(crate) fn current_mission(&self, id: Id) -> Option<MissionView> {
+        self.mission_view_matching(id, |plan| !plan.state.terminal())
+    }
+
+    pub(crate) fn pending_sale(&self, id: Id) -> Option<&'static str> {
+        let plan = self.missions.iter().rev().find(|plan| plan.objective == id)?;
+        (plan.state.terminal()).then(|| outcome::Track::pending_sale(plan)).flatten()
+    }
+
     pub(crate) fn mission_view(&self, id: Id) -> Option<MissionView> {
         self.mission_view_matching(id, |_| true)
     }
@@ -415,44 +541,135 @@ impl Memory {
         };
         let action = match plan.state {
             Lifecycle::Running => next.map(|step| match step.task {
-                Task::Sample if plan.choice.collection().is_some() => {
-                    let in_chain = step.evidence.last().is_some_and(|event| {
-                        matches!(event.kind, Kind::Log | Kind::Sample)
-                            && plan.sample_floor.as_ref().is_none_or(|floor| floor.order() < event.locator.order())
-                    });
-                    if in_chain { "Continue the active sampling chain.".into() }
-                    else { "Collect the next outstanding species on this body.".into() }
-                }
+                Task::Sample => plan.sampling_action(step),
                 task => {
                     let label = plan.step_label(task);
                     match route {
+                        Some(route) if !route.mining && !step.evidence.is_empty() && matches!(task, Task::Acquire | Task::Sell) => {
+                            let count = step.totals().unwrap_or_default().0;
+                            let (past,verb,stop) = if task == Task::Acquire {("Bought","Buy",&route.pickup)} else {("Sold","Sell",&route.delivery)};
+                            format!("{past} {count}/{} t {}. {verb} {} t more at {} in {}.",route.tonnes,route.commodity,route.tonnes-count,stop.station,stop.system)
+                        }
+                        Some(route) if route.mining && matches!(task, Task::Acquire | Task::Sell) => {
+                            let count = step.evidence.last().and_then(|e| e.observation.commerce).map_or(0, |r| r.tonnes);
+                            let remaining = route.tonnes.saturating_sub(count);
+                            if task == Task::Acquire && let Some(p) = &plan.extraction && !p.in_ring {
+                                return format!("Return to {} in {}. Refine {remaining} t more {}. {} t sold, {} t retained for delivery.", route.pickup.station, route.pickup.system, route.commodity, p.sold, p.held);
+                            }
+                            if task == Task::Acquire {
+                                format!("Refined {count}/{} t {}. Refine {remaining} t more at {} in {}.", route.tonnes, route.commodity, route.pickup.station, route.pickup.system)
+                            } else {
+                                format!("Sold {count}/{} t {}. Sell {remaining} t more at {} in {}.", route.tonnes, route.commodity, route.delivery.station, route.delivery.system)
+                            }
+                        }
+                        Some(route) if matches!(task, Task::Deliver | Task::Sell) => format!(
+                            "{label}. Sell {} t {} at {} in {}.", route.tonnes, route.commodity,
+                            route.delivery.station, route.delivery.system),
                         Some(route) => format!("{label}.\n{}", route.instructions()),
                         None => label.into(),
                     }
                 }
             }),
+            Lifecycle::Blocked if let Some(route) = route && route.mining => Some(format!(
+                "Progress paused. Compare {} in the ship hold with Transactions and the last verified sale. Check the approved ship and journal coverage. Review a fresh replacement in Objectives before accepting a restart.", route.commodity)),
             Lifecycle::Blocked if route.is_some() => Some(CARGO_ATTRIBUTION_INTERRUPTED.into()),
             Lifecycle::Blocked => Some("Review journal coverage and the available recovery choices.".into()),
             _ => None,
         };
         let timeline = plan.timeline();
-        let progress = timeline.iter().flat_map(|step| step.evidence.iter().cloned()).collect();
+        let mut progress: Vec<_> = timeline.iter().flat_map(|step| step.evidence.iter().cloned()).collect();
+        if let Some(p) = &plan.extraction { progress.insert(0, p.line()); }
+        let (acquisition_cost, gross_sale) = route.map(|r| plan.commercial_amounts(r)).unwrap_or_default();
+        let (rewards, settlement) = match route {
+            Some(route) => (plan.commercial_receipts(route), Settlement {
+                recorded_expenses: plan.outcome.as_ref().filter(|_| !route.mining).and_then(outcome::Track::trade_expenses),
+                ..Default::default()
+            }),
+            None => outcome::statement(plan),
+        };
+        let leg = next
+            .filter(|_| {
+                plan.state == Lifecycle::Running
+                    && self.active == Some(id)
+                    && self
+                        .objective(id)
+                        .is_some_and(|o| o.status == super::Status::Running)
+            })
+            .map(|step| {
+                let (system, site) = if let Some(route) = route {
+                    let stop = if matches!(step.task, Task::Pickup | Task::Acquire) {
+                        &route.pickup
+                    } else {
+                        &route.delivery
+                    };
+                    (stop.system.clone(), stop.station.clone())
+                } else {
+                    (
+                        plan.choice.target.system.clone(),
+                        plan.choice.target.body.clone(),
+                    )
+                };
+                MissionLeg {
+                    activation: (plan.activation.identity,plan.activation.coverage),
+                    objective: id,
+                    version: (plan.id, plan.revision),
+                    system,
+                    site,
+                    task: plan.step_label(step.task),
+                    stop: route.filter(|r| !r.mining).map(|r| {
+                        let pickup = matches!(step.task, Task::Pickup | Task::Acquire);
+                        let recorded = if matches!(step.task, Task::Acquire | Task::Sell) {
+                            step.totals().unwrap_or_default().0
+                        } else { 0 };
+                        crate::station::Stop {
+                            route: r.clone(), pickup, remaining: r.tonnes.saturating_sub(recorded),
+                        }
+                    }),
+                }
+            });
         Some(MissionView {
+            leg,
+            confirmed: plan
+                .steps
+                .iter()
+                .filter(|s| s.completed_at.is_some())
+                .count(),
+            last_confirmed: plan
+                .steps
+                .iter()
+                .rev()
+                .find_map(|s| Some((plan.step_label(s.task), s.completed_at?))),
+            rewards,
+            settlement,
+            trade: plan.choice.activity == Activity::Trade,
+            acquisition_cost,
+            held_cost: route.filter(|r| !r.mining && plan.state == Lifecycle::Running).and_then(|_| {
+                let (bought, cost) = plan.steps.iter().find(|s| s.task == Task::Acquire)?.totals()?;
+                let sold = plan.steps.iter().find(|s| s.task == Task::Sell).and_then(Step::totals).unwrap_or_default().0;
+                if bought <= sold || cost == 0 { return None; }
+                let realized = (u128::from(cost) * u128::from(sold) + u128::from(bought)/2) / u128::from(bought);
+                Some((bought - sold, cost.checked_sub(realized.try_into().ok()?)?))
+            }),
+            gross_sale,
+            destination: plan.choice.destination(),
+            blocked: plan.state == Lifecycle::Blocked,
+            suspended: plan.state == Lifecycle::Suspended,
+            historical: plan.state.terminal(),
             status: plan.headline(),
             completed: plan.state == Lifecycle::Completed,
             action,
             progress,
-            reward_rows: if route.is_none() { outcome::reward_rows(plan) } else { Vec::new() },
+            reward_rows: match route {
+                None => outcome::reward_rows(plan),
+                Some(route) if !route.mining => plan.trade_rows(route),
+                _ => Vec::new(),
+            },
             timeline,
             analyses: plan.analyses().filter_map(|event| {
                 let species = event.observation.species.as_deref()?;
                 let name = nexus_data::exobio::species(species).map_or(species, |record| record.name);
                 Some((name.to_owned(), event.at))
             }).collect(),
-            rewards: match route {
-                Some(route) => plan.commercial_receipts(route),
-                None => outcome::lines(plan),
-            },
             finish_early: plan.state == Lifecycle::Running && plan.partial_collection(),
             collection: plan.choice.collection().map(|scope| {
                 let analysed = plan.analyses().count();
@@ -468,7 +685,7 @@ impl Memory {
     }
 
     pub(crate) fn mission_heading(&self, id: Id) -> Option<String> {
-        self.missions.iter().rev().find(|plan| plan.objective == id).map(Accepted::headline)
+        self.missions.iter().rev().find(|plan| plan.objective == id && !plan.state.terminal()).map(Accepted::headline)
     }
 
     pub(crate) fn mission_lines(&self, id: Id) -> Option<Vec<String>> {
@@ -490,7 +707,7 @@ impl Memory {
     }
 
     pub(crate) fn earlier_missions(&self, id: Id) -> impl Iterator<Item = Vec<String>> + '_ {
-        self.missions.iter().rev().filter(move |plan| plan.objective == id).skip(1).map(Accepted::lines)
+        self.missions.iter().rev().filter(move |plan| plan.objective == id && plan.state.terminal()).map(Accepted::lines)
     }
 
     pub(crate) fn mission_available(&self) -> bool {
@@ -559,6 +776,7 @@ impl Accepted {
             state: Lifecycle::Running,
             steps,
             outcome: None,
+            extraction: None,
         };
         plan.validate()?;
         Ok(plan)
@@ -572,6 +790,7 @@ impl Accepted {
             && self.definition.steps.is_empty()
             && self.definition.validate().is_ok()
             && self.choice.valid()
+            && self.extraction.as_ref().is_none_or(|p| p.valid(self))
             && self.activation.valid()
             && self.cursor.valid()
             && self.activation.order() <= self.cursor.order()
@@ -602,7 +821,9 @@ impl Accepted {
                     || self.steps[position - 1].completed_at.is_some());
             for (i, evidence) in step.evidence.iter().enumerate() {
                 let order = evidence.locator.order();
-                valid &= evidence.locator.valid()
+                valid &= (evidence.observation.folded.is_empty()
+                    || (self.choice.activity == Activity::Trade && matches!(step.task, Task::Acquire | Task::Sell)))
+                    && evidence.locator.valid()
                     && last < order
                     && order <= self.cursor.order()
                     && step.accepts(evidence)
@@ -631,10 +852,21 @@ impl Accepted {
             let expected_time = step
                 .evidence
                 .last()
-                .filter(|e| step.completes(e.kind, self.choice.collection()))
+                .filter(|e| step.completes(e.kind, self.choice.collection()) && self.choice.full_quantity(step))
                 .map(|e| e.at);
             valid &= step.completed_at == expected_time;
-            if step.task != Task::Sample {
+            if self.choice.activity == Activity::Trade && matches!(step.task, Task::Acquire | Task::Sell) {
+                let Provenance::Trade {route} = &self.choice.provenance else {return Err("Invalid trade.".into())};
+                let mut seen = std::collections::HashSet::new();
+                valid &= step.totals().is_some_and(|(qty,_)| qty <= route.tonnes)
+                    && step.evidence.iter().all(|e| {
+                        let prior = &e.observation.folded;
+                        prior.len() < MAX_EVIDENCE
+                            && e.observation.commerce.is_some_and(|r| r.tonnes > prior.len() as u64 && r.total >= r.tonnes)
+                            && seen.insert(e.locator.digest)
+                            && prior.iter().all(|digest| seen.insert(*digest))
+                    });
+            } else if step.task != Task::Sample {
                 valid &= step.evidence.len() <= 1;
             }
         }
@@ -646,6 +878,11 @@ impl Accepted {
     }
 
     pub fn apply(&mut self, event: &journal::Observation) -> Outcome<()> {
+        // A replayed observation cannot advance another step or resurrect a retired plan.
+        if self.state != Lifecycle::Running || event.cursor.order() <= self.cursor.order() || self.steps.iter().flat_map(|s| &s.evidence)
+            .any(|seen| seen.locator.order() >= event.cursor.order()) {
+            return Ok(());
+        }
         let Some((position, step)) = self
             .steps
             .iter()
@@ -661,8 +898,27 @@ impl Accepted {
         {
             return Ok(());
         }
+        if let Provenance::Trade { route } = &self.choice.provenance && route.mining {
+            return self.apply_extraction(event, &route.clone());
+        }
         let candidate = if let Provenance::Trade { route } = &self.choice.provenance {
+            if self.steps.iter().flat_map(|s| &s.evidence).any(|e| e.locator.digest == event.cursor.digest || e.observation.folded.contains(&event.cursor.digest)) {
+                return Ok(());
+            }
+            if event.scoped && matches!(event.event,nexus_journal::Event::MarketBuy(_) | nexus_journal::Event::MarketSell(_))
+                && self.outcome.as_ref().is_some_and(|track|track.predates_approval(event.at)) {
+                return Ok(());
+            }
+            if !self.check_hold(event, route) {return Err(CARGO_ATTRIBUTION_INTERRUPTED.into());}
             let candidate = route.evidence(event, step.task);
+            if let Some(receipt) = candidate.as_ref().and_then(|e| e.observation.commerce)
+                && receipt.tonnes > 0 {
+                let (qty,total) = step.totals().ok_or(CARGO_ATTRIBUTION_INTERRUPTED)?;
+                if qty.checked_add(receipt.tonnes).is_none_or(|n| n > route.tonnes)
+                    || total.checked_add(receipt.total).is_none() {
+                    return Err(CARGO_ATTRIBUTION_INTERRUPTED.into());
+                }
+            }
             if candidate.is_none() && (event.scoped || event.unowned) && route.disrupts(event, step.task) {
                 return Err("Cargo attribution needs verification.".into());
             }
@@ -705,12 +961,17 @@ impl Accepted {
             }
             return Ok(());
         }
+        if step.evidence.len() == MAX_EVIDENCE && self.choice.activity == Activity::Trade
+            && matches!(step.task, Task::Acquire | Task::Sell)
+        {
+            step.compact_receipts()?;
+        }
         if step.evidence.len() >= MAX_EVIDENCE {
             return Err("The mission reached its evidence limit.".into());
         }
         let (kind, at) = (evidence.kind, evidence.at);
         step.evidence.push(evidence);
-        if step.completes(kind, collection) {
+        if self.choice.full_quantity(step) && step.completes(kind, collection) {
             step.completed_at = Some(at);
         }
         if self.steps.iter().all(|step| step.completed_at.is_some()) {
@@ -757,12 +1018,22 @@ impl Accepted {
 
     fn lines(&self) -> Vec<String> {
         let mut lines = vec![self.headline()];
+        if self.choice.activity==Activity::SurveyAndSample {
+            let target=self.choice.collection().map_or(1,|c|c.species.len());
+            lines.push(format!("Accepted scope · {} of {target} analyses on this target. Other discoveries and sales are tracked separately.",self.analyses().count()));
+        }
         if let Provenance::Trade { route } = &self.choice.provenance {
-            lines.push(route.instructions());
+            if route.mining {
+                lines.push(route.instructions());
+            } else {
+                lines.push(format!("Approved trade · {} t {} · {} in {} to {} in {}",
+                    route.tonnes,route.commodity,route.pickup.station,route.pickup.system,route.delivery.station,route.delivery.system));
+            }
             lines.extend(self.commercial_receipts(route));
             if self.state == Lifecycle::Blocked {
                 lines.push(CARGO_ATTRIBUTION_INTERRUPTED.into());
             }
+            if let Some(p) = &self.extraction { lines.push(p.line()); }
             lines.extend(self.progress_lines());
             return lines;
         }
@@ -770,28 +1041,101 @@ impl Accepted {
         if let Provenance::Search { summary, .. } = &self.choice.provenance {
             lines.push(summary.clone());
         }
-        lines.extend(outcome::lines(self));
+        lines.extend(outcome::statement(self).0);
         lines
+    }
+
+    fn commercial_amounts(&self, route: &commerce::Trade) -> (Option<u64>, Option<u64>) {
+        if route.mining
+            && let Some(progress) = &self.extraction
+        {
+            return (None, (progress.gross > 0).then_some(progress.gross));
+        }
+        let amount = |task| {
+            self.steps
+                .iter()
+                .find(|s| s.task == task)?
+                .totals()
+                .map(|(_, total)| total)
+                .filter(|n| *n > 0)
+        };
+        (amount(Task::Acquire), amount(Task::Sell))
     }
 
     fn commercial_receipts(&self, route: &commerce::Trade) -> Vec<String> {
         let mut lines = Vec::new();
-        let receipts = self.steps.iter().filter_map(|step| step.evidence.last()?.observation.commerce);
-        let mut cash = receipts.filter(|receipt| receipt.total > 0).map(|receipt| receipt.total);
+        let (cost, gross) = self.commercial_amounts(route);
         if route.mining {
-            if let Some(sold) = cash.next() {
-                lines.push(format!("Journal mining sale · {} Cr gross. Operating costs are unverified.",
-                    nexus_data::names::group_unsigned(sold)));
+            if let Some(sold) = gross {
+                lines.push(format!(
+                    "Journal mining sale · {} Cr gross. Operating costs are unverified.",
+                    nexus_data::names::group_unsigned(sold)
+                ));
             }
-        } else if let Some(bought) = cash.next() {
-            lines.push(format!("Journal purchase · {} Cr", nexus_data::names::group_unsigned(bought)));
-            if let Some(sold) = cash.next() {
+        } else if let Some(bought) = cost {
+            lines.push(format!(
+                "Journal purchase · {} Cr",
+                nexus_data::names::group_unsigned(bought)
+            ));
+            if let Some(sold) = gross {
+                let qty = self
+                    .steps
+                    .iter()
+                    .find(|s| s.task == Task::Sell)
+                    .and_then(Step::totals)
+                    .unwrap_or_default()
+                    .0;
+                if qty < route.tonnes {
+                    let basis = u128::from(bought) * u128::from(qty);
+                    let margin = i128::from(sold)
+                        - ((basis + u128::from(route.tonnes) / 2) / u128::from(route.tonnes))
+                            as i128;
+                    let precision = if basis % u128::from(route.tonnes) == 0 {
+                        ""
+                    } else {
+                        "approximately "
+                    };
+                    lines.push(format!("Journal sale · {qty}/{} t · {} Cr gross · {precision}{margin} Cr realized margin at weighted average cost before operating costs", route.tonnes,nexus_data::names::group_unsigned(sold)));
+                    return lines;
+                }
                 let margin = i128::from(sold) - i128::from(bought);
                 lines.push(format!("Journal sale · {} Cr gross · {margin} Cr commodity margin before operating costs",
                     nexus_data::names::group_unsigned(sold)));
+                if let Some(expenses) = self
+                    .outcome
+                    .as_ref()
+                    .and_then(outcome::Track::recorded_trade_costs)
+                    && expenses > 0
+                {
+                    let after = margin - i128::from(expenses);
+                    lines.push(format!("{after} Cr after {expenses} Cr recorded fuel and services. Other costs may apply."));
+                }
             }
         }
         lines
+    }
+
+    fn sampling_action(&self, step: &Step) -> String {
+        if let Some(last) = step.evidence.last().filter(|event| {
+            matches!(event.kind, Kind::Log | Kind::Sample)
+                && self.sample_floor.as_ref().is_none_or(|floor| floor.order() < event.locator.order())
+        }) {
+            let species = last.observation.species.as_deref().unwrap_or("the same species");
+            let name = nexus_data::exobio::species(species).map_or(species, |record| record.name);
+            let number = if last.kind == Kind::Log { "second" } else { "third" };
+            return format!("Find a genetically distinct patch of {name} and take the {number} sample.");
+        }
+        let scope = self.choice.collection();
+        let target = scope.and_then(|scope| scope.species.iter().find(|species| {
+            !step.analyses().any(|e| e.observation.species.as_deref()
+                .is_some_and(|seen| Collection::matches(species, seen)))
+        }));
+        let name = target.map_or("a biological signal", |species| {
+            nexus_data::exobio::species(species).map_or(species.as_str(), |record| record.name)
+        });
+        let source = if scope.is_some_and(|s| s.predicted) { "predicted " } else { "" };
+        let stage = if step.analyses().next().is_none() { "Mapped" } else { "Next species" };
+        format!("{stage}. Check the DSS filter for {source}{name}. Land in a highlighted area and use the Artemis Genetic Sampler on three distinct patches of the same species.")
     }
 
     fn step_label(&self, task: Task) -> &'static str {
@@ -822,6 +1166,11 @@ impl Accepted {
                 StepState::Pending
             };
             let mut lines = Vec::new();
+            if let Provenance::Trade { route } = &self.choice.provenance
+                && let Some((qty,_)) = step.totals() && qty > 0 {
+                let verb = if step.task == Task::Sell {"Sold"} else if route.mining {"Refined"} else {"Bought"};
+                lines.push(format!("{verb} {qty}/{} t {}",route.tonnes,route.commodity));
+            }
             let state = if let Some(at) = step.completed_at {
                 format!("Verified {}", at.to_local_string("%d %b %Y, %H:%M:%S"))
             } else if let Some(last) = step.evidence.last()
@@ -838,6 +1187,11 @@ impl Accepted {
             } else {
                 "Pending".into()
             };
+            if step.task == Task::Sample
+                && let Some(at) = self.outcome.as_ref().and_then(|track| track.landed)
+            {
+                lines.push(format!("Target touchdown confirmed {}", at.to_iso()));
+            }
             if step.task == Task::Sample && let Some(scope) = self.choice.collection() {
                 let completed = step.analyses().count();
                 lines.push(format!("Species analysed · {completed}/{} · {state}", scope.species.len()));
@@ -960,7 +1314,7 @@ pub(crate) fn populate_recovery_fixture(memory: &mut Memory, model: &nexus_model
     });
 }
 
-#[cfg(test)]
+#[cfg(any(test, debug_assertions))]
 pub(crate) fn populate_mission_fixture(memory: &mut Memory, blocked: bool) {
     memory.missions.clear();
     let id = memory.active.unwrap();

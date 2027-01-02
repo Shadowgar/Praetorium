@@ -1,0 +1,14 @@
+{"timestamp": "2026-12-10T18:00:00Z", "event": "Fileheader", "part": 1, "language": "English/UK", "gameversion": "4.0.0.0", "build": "r1"}
+{"timestamp": "2026-12-10T18:00:01Z", "event": "Commander", "Name": "Mara Voss (Fixture)", "FID": "F1"}
+{"timestamp": "2026-12-10T18:00:02Z", "event": "LoadGame", "Commander": "Mara Voss (Fixture)", "FID": "F1", "Ship": "krait_light", "ShipID": 7, "ShipName": "The Long Way Home", "ShipIdent": "MV-07", "FuelLevel": 31.7, "FuelCapacity": 32.0, "GameMode": "Solo", "Credits": 123448369012, "Loan": 0}
+{"timestamp": "2026-12-10T18:00:03Z", "event": "Rank", "Combat": 3, "Trade": 4, "Explore": 5, "Soldier": 1, "Exobiologist": 2, "Empire": 4, "Federation": 6}
+{"timestamp": "2026-12-10T18:00:04Z", "event": "Progress", "Combat": 30, "Trade": 55, "Explore": 80, "Soldier": 10, "Exobiologist": 45, "Empire": 25, "Federation": 65}
+{"timestamp": "2026-12-10T18:00:05Z", "event": "Loadout", "Ship": "krait_light", "ShipID": 7, "ShipName": "The Long Way Home", "ShipIdent": "MV-07", "HullValue": 37106210, "ModulesValue": 72140810, "HullHealth": 0.98, "UnladenMass": 340.0, "CargoCapacity": 32, "MaxJumpRange": 61.4, "FuelCapacity": {"Main": 32.0, "Reserve": 0.5}, "Rebuy": 5462351, "Modules": []}
+{"timestamp": "2026-12-10T18:00:06Z", "event": "Cargo", "Vessel": "Ship", "Count": 6, "Inventory": [{"Name": "gold", "Count": 6, "Stolen": 0}]}
+{"timestamp": "2026-12-10T18:01:07Z", "event": "Location", "StarSystem": "Colonia", "SystemAddress": 3238286057962, "Docked": false, "SystemFaction": {"Name": "Fixture council"}}
+{"timestamp": "2026-12-10T18:01:09Z", "event": "SupercruiseEntry", "StarSystem": "Colonia", "SystemAddress": 3238286057962}
+{"event": "NavRoute", "timestamp": "2026-12-10T19:24:03Z"}
+{"timestamp": "2026-12-10T19:25:00Z", "event": "FSDJump", "StarSystem": "Survey Waypoint", "SystemAddress": 912345678, "StarPos": [-9515.5, -910.28125, 19808.125], "JumpDist": 15.0, "FuelUsed": 1.0, "FuelLevel": 16.0}
+{"timestamp": "2026-12-10T19:25:01Z", "event": "FSDTarget", "Name": "Final Survey System", "SystemAddress": 912345679, "StarClass": "N", "RemainingJumpsInRoute": 1}
+{"timestamp": "2026-12-10T19:25:02Z", "event": "StartJump", "JumpType": "Hyperspace", "StarSystem": "Final Survey System", "SystemAddress": 912345679, "StarClass": "N"}
+{"timestamp": "2026-12-10T19:25:03Z", "event": "FSDJump", "StarSystem": "Final Survey System", "SystemAddress": 912345679, "StarPos": [-9500.5, -910.28125, 19808.125], "JumpDist": 15.0, "FuelUsed": 1.0, "FuelLevel": 15.0}

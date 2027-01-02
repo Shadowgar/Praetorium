@@ -113,6 +113,8 @@ pub(crate) fn table(ui: &mut Ui, data: &Table) {
     });
     let rows = data.rows.iter().map(|row| row.each_ref().map(String::as_str));
     for (index, row) in std::iter::once(data.headings).chain(rows).enumerate() {
+        // Stacked records already repeat the heading beside every value.
+        if stacked && index == 0 && !data.rows.is_empty() { continue; }
         let fill = if index == 0 { pal::field() } else { Color32::TRANSPARENT };
         Frame::new().fill(fill).corner_radius(6).inner_margin(8).show(ui, |ui| {
             let width = (width - 16.0 - ui.spacing().item_spacing.x * 2.0).max(0.0);
