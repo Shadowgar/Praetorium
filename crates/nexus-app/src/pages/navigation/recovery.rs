@@ -65,13 +65,18 @@ impl Store {
     }
 
     pub(crate) fn bind(&mut self, dir: &Path, source: &Path, generation: (u64, u64), gs: &GameState, nav: &mut NavUi) {
+        let mut retry = false;
         if let Some((previous, _, _)) = &self.bound {
             if *previous == generation && self.commander == gs.cmdr.fid && self.source == source {
-                return;
+                if !std::mem::take(&mut nav.retry_recovery_read) || !nav.can_retry_restore() {
+                    return;
+                }
+                retry = true;
+            } else {
+                // Never move an in-memory route or retry to another commander's file.
+                self.unbind();
+                *nav = NavUi::default();
             }
-            // Never move an in-memory route to another commander's file.
-            self.unbind();
-            *nav = NavUi::default();
         }
         let Some(path) = source.to_str().filter(|_| source.is_absolute()) else {
             return;
@@ -94,7 +99,10 @@ impl Store {
         }
         let bytes = match std::fs::read(file) {
             Ok(bytes) => bytes,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if retry { nav.recovery_notice = Some("No saved itinerary found for this commander and journal."); }
+                return;
+            }
             Err(_) => {
                 nav.recovery_notice = Some("Could not read the saved itinerary. Check profile access.");
                 return;
@@ -111,7 +119,11 @@ impl Store {
         let old_carrier = saved.carrier;
         let old_kind = saved.kind.clone();
         let old_anchor = saved.anchor.as_ref().map(|a| a.0);
-        if let Err(reason) = saved.restore(gs, nav) {
+        // An explicit retry must not overwrite a destination typed since startup.
+        let draft = (retry && !nav.to.is_empty()).then(|| nav.to.clone());
+        let restored = saved.restore(gs, nav);
+        if let Some(draft) = draft { nav.to = draft; }
+        if let Err(reason) = restored {
             nav.recovery_notice = Some(reason);
         } else {
             // Commit arrivals consumed while the application was closed before
@@ -447,8 +459,19 @@ mod tests {
         assert!(nav.planned.is_none());
         let mut missing = game();
         missing.location.system = "B".into();
-        Store::default().bind(&dir, &dir, (1, 1), &missing, &mut nav);
+        let mut retry_store = Store::default();
+        retry_store.bind(&dir, &dir, (1, 1), &missing, &mut nav);
         assert!(nav.planned.is_none() && nav.recovery_notice.is_some());
+        assert_eq!(nav.itinerary_issue(), Some("Itinerary not restored"));
+        retry_store.bind(&dir, &dir, (1, 1), &g, &mut nav);
+        assert!(nav.planned.is_none());
+        nav.to = "Unsubmitted draft".into();
+        nav.retry_recovery_read = true;
+        retry_store.bind(&dir, &dir, (1, 1), &g, &mut nav);
+        assert!(nav.planned.is_some() && nav.itinerary_issue().is_none());
+        assert_eq!(nav.to, "Unsubmitted draft");
+        assert!(!nav.retry_recovery_read);
+        let mut nav = NavUi::default();
         jump(&mut g, 12, "Detour");
         jump(&mut g, 13, "A");
         let mut store = Store::default();

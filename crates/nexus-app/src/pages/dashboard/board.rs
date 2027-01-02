@@ -75,6 +75,7 @@ pub(crate) struct Connections {
     pub totals: String,
     pub request: &'static str,
     pub failed_request: Option<u64>,
+    pub itinerary_issue: Option<&'static str>,
     pub ai: bool,
     pub feed: Option<String>,
     pub sync: bool,
@@ -212,6 +213,9 @@ fn queue(
             "Review the cause and next action before continuing.",
             Page::Objectives,
         );
+    }
+    if let Some(issue) = links.itinerary_issue {
+        add("Before action", issue, "Check the local itinerary notice in Navigation before continuing.", Page::Navigation);
     }
     if links.failed_request.is_some() {
         add(

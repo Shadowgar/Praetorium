@@ -307,6 +307,7 @@ pub(crate) enum Reveal {
     Itinerary,
     Fuel,
     Failure,
+    Recovery,
     Destination,
 }
 
@@ -316,6 +317,7 @@ pub struct NavUi {
     pub(crate) refill: refill::Comparison,
     recovery_write_failed: bool,
     retry_recovery_write: bool,
+    retry_recovery_read: bool,
     pub(crate) recovery_notice: Option<&'static str>,
     flight_profile: Option<FlightProfile>,
     // Distinguish an initial observation from a ship becoming unknown.
@@ -465,6 +467,7 @@ impl NavUi {
         self.ship_route_retired = false;
         self.carrier_route_retired = false;
         self.recovery_notice = None;
+        self.retry_recovery_read = false;
         self.flight_profile = None;
         self.planned = route;
         self.route_revision = self.route_revision.wrapping_add(1);
@@ -640,6 +643,7 @@ impl Default for NavUi {
             refill: Default::default(),
             recovery_write_failed: false,
             retry_recovery_write: false,
+            retry_recovery_read: false,
             recovery_notice: None,
             flight_profile: None,
             ship_route_retired: false,
@@ -910,6 +914,9 @@ pub fn show(ui: &mut Ui, gs: &GameState, st: &mut NavUi, auto_copy: &mut bool, c
 #[allow(clippy::too_many_arguments)]
 fn page(ui: &mut Ui, gs: &GameState, st: &mut NavUi, auto_copy: &mut bool, carrier: &mut CarrierKind, spansh: &Spansh, db: Option<&GalaxyDb>, rt: &tokio::runtime::Handle) -> bool {
     let mut changed = false;
+    if st.reveal == Some(Reveal::Recovery) {
+        ui.scroll_to_cursor(Some(egui::Align::TOP));
+    }
     if st.recovery_write_failed {
         ui.horizontal_wrapped(|ui| {
             ui.colored_label(pal::warn(), "Itinerary change unsaved. Restart may restore older progress.");
@@ -919,6 +926,12 @@ fn page(ui: &mut Ui, gs: &GameState, st: &mut NavUi, auto_copy: &mut bool, carri
     if let Some(message) = st.recovery_notice {
         ui.horizontal_wrapped(|ui| {
             ui.colored_label(pal::warn(), message);
+            if st.can_retry_restore() && ui.button("Retry itinerary restore")
+                .on_hover_text("Recheck the saved route against this commander, journal, ship and arrival history. No route request is sent.")
+                .clicked() {
+                st.retry_recovery_read = true;
+                ui.ctx().request_repaint();
+            }
             if ui.small_button("Dismiss").clicked() { st.recovery_notice = None; }
         });
     }
@@ -2262,6 +2275,21 @@ mod tests {
 }
 
 impl NavUi {
+    pub(crate) fn itinerary_issue(&self) -> Option<&'static str> {
+        if self.recovery_write_failed {
+            Some("Itinerary change unsaved")
+        } else if self.planned.is_none() && self.recovery_notice.is_some() {
+            Some("Itinerary not restored")
+        } else {
+            None
+        }
+    }
+
+    fn can_retry_restore(&self) -> bool {
+        self.planned.is_none() && self.recovery_notice.is_some() && !self.recovery_write_failed
+            && !self.job.busy() && self.autoplot.is_none() && self.workshop.is_none()
+    }
+
     pub(crate) fn failed_request(&self) -> Option<u64> {
         (!self.job.busy() && matches!(self.job.last, Some(Err(_)))).then_some(self.request_sequence)
     }

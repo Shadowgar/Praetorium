@@ -152,6 +152,16 @@ fn copy(a: &Notice) -> (&'static str, &'static str, &'static str) {
             "Further progress may depend on a missing prerequisite.",
             "Accepted mission · blocked",
         ),
+        "Itinerary not restored" => (
+            "A saved itinerary could not be restored.",
+            "Verify journal coverage and ship identity before retrying. The game route is independent.",
+            "Navigation · local itinerary restore",
+        ),
+        "Itinerary change unsaved" => (
+            "Local route progress could not be saved.",
+            "Restart may restore older progress. Retry the save before exiting.",
+            "Navigation · local itinerary save",
+        ),
         "Route request failed" => (
             "The route request did not succeed.",
             "Previous route information may no longer apply.",
@@ -527,6 +537,7 @@ fn attention(
                                 Action::InspectNavigation(match a.text {
                                     "Low fuel" => Reveal::Fuel,
                                     "Route request failed" => Reveal::Failure,
+                                    "Itinerary change unsaved" | "Itinerary not restored" => Reveal::Recovery,
                                     _ => Reveal::Itinerary,
                                 })
                             }

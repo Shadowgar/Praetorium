@@ -66,6 +66,7 @@ impl NexusApp {
             totals,
             request: self.nav.route_request(),
             failed_request: self.nav.failed_request(),
+            itinerary_issue: self.nav.itinerary_issue(),
             ai: self.settings.ai.is_ready(),
             feed: self.market.feed_state().map(|(online, rate)| {
                 if online {
