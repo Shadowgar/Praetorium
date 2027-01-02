@@ -985,7 +985,7 @@ impl View<'_> {
             .hline(r.x_range(), r.top() + head, Stroke::new(1., c.border));
         let top = r.top() + head + if small { 11. } else { 15. };
         let tw = self.tag(ui, c, edge, top);
-        let subject_width = (width - tw - 6.).max(1.);
+        let mut subject_width = (width - tw - 6.).max(1.);
         let font = bold(if small { 12. } else { 13. });
         let mut start = top + if small { 11. } else { 15. };
         let bottom = r.bottom() - 4.;
@@ -998,7 +998,15 @@ impl View<'_> {
         } else {
             23.
         };
-        if room >= reserve + 18. && widgets::line_width(ui, &self.subject, font.clone()) > subject_width {
+        // Long replay/scan warnings must not squeeze the body name into a sliver.
+        let stack = subject_width < 83. && room >= 32.
+            && widgets::line_width(ui, &self.subject, font.clone()) > subject_width;
+        let top = if stack {
+            subject_width = width;
+            start += 18.;
+            top + 18.
+        } else { top };
+        if bottom - start >= reserve + 18. && widgets::line_width(ui, &self.subject, font.clone()) > subject_width {
             let mut job = egui::text::LayoutJob::simple(self.subject.clone(), font, c.text, subject_width);
             job.wrap.max_rows = 2;
             let name = ui.painter().layout_job(job);
@@ -1440,6 +1448,24 @@ mod tests {
                 v.card(ui, ui.available_rect_before_wrap(), c);
             });
             screen.whole(expected);
+        }
+    }
+
+    #[test]
+    fn compact_scan_warning_leaves_room_for_subject_and_reading() {
+        let g = game();
+        let mut v = view(&g, Survey);
+        v.scan_warning = Some("Scan age unknown");
+        v.replay = true;
+        v.subject = "Body Fixture 2 A".into();
+        for theme in [egui::Theme::Light, egui::Theme::Dark] {
+            let mut screen = Screen::new(208., 136.);
+            screen.settle(|ui| {
+                v.card(ui, ui.available_rect_before_wrap(), Colors::new(theme, Default::default(), false));
+            });
+            let subject = screen.rect(&v.subject);
+            assert!(subject.top() > screen.rect("Replay · Scan age unknown").bottom());
+            assert!(subject.bottom() < screen.rect(&v.summary[0].key.to_uppercase()).top());
         }
     }
 

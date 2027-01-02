@@ -181,6 +181,32 @@ fn gauge(ui: &mut Ui, key: &str, value: &str, ratio: Option<f32>, tone: Color32)
         }
     }
 }
+fn system_pair<'a>(ui: &Ui, key: &'a str, value: &'a str, width: f32, font: egui::FontId) -> (&'a str, &'a str) {
+    let fits = |a: &str, b: &str| widgets::line_width(ui, a, font.clone()) + 5.
+        + widgets::line_width(ui, b, font.clone()) <= width;
+    if fits(key, value) { return (key, value); }
+    match (key, value) {
+        ("FSD", "No activity reported") => ("FSD", "None reported"),
+        ("Landing gear", _) => ("Gear", value),
+        ("Flight assist", _) => ("Assist", value),
+        ("Cargo scoop", _) => ("Scoop", value),
+        ("Silent running", _) => ("Silent", value),
+        _ => (key, value),
+    }
+}
+
+#[test]
+fn compact_departure_retains_drive_and_reading_together() {
+    let mut screen = crate::interaction::Screen::new(255., 90.);
+    screen.settle(|ui| {
+        let font = egui::FontId::proportional(10.);
+        let pair = system_pair(ui, "FSD", "No activity reported", 105., font.clone());
+        assert_eq!(pair.0, "FSD");
+        assert!(widgets::line_width(ui, pair.0, font.clone()) + 3. + widgets::line_width(ui, pair.1, font.clone()) <= 105.);
+        assert_eq!(system_pair(ui, "FSD", "No activity reported", 220., font), ("FSD", "No activity reported"));
+    });
+}
+
 fn systems(st: &Status) -> Vec<(&'static str, &'static str)> {
     let mut items = switches(st);
     if !st.flags2_reported {
@@ -445,11 +471,13 @@ pub(in crate::pages::dashboard) fn summary(
         ui.painter()
             .vline(x, r.y_range(), Stroke::new(1., pal::separator()));
         let mut a = child(ui, Rect::from_min_max(r.min, pos2(x - 4., r.bottom())));
-        line(&mut a, "SHIELD ACTIVATION", 10., pal::dim());
+        let compact_shield = a.available_width() < 108.;
+        line(&mut a, if compact_shield { "SHIELDS" } else { "SHIELD ACTIVATION" }, 10., pal::dim());
         line(&mut a, st.map_or("Unknown", shield), 12., blue);
         line(&mut a, "Strength unknown", 10., pal::dim());
         let mut b = child(ui, Rect::from_min_max(pos2(x + 7., r.top()), r.max));
-        line(&mut b, "POWER ALLOCATION", 10., pal::dim());
+        let title = if b.available_width() < 114. { "POWER · PIPS" } else { "POWER ALLOCATION" };
+        line(&mut b, title, 10., pal::dim());
         power(&mut b, st);
         if let Some(st) = st
             && ui.available_height() >= 49.
@@ -478,11 +506,14 @@ pub(in crate::pages::dashboard) fn summary(
                     let right = x + (w - 10.) * 0.5;
                     let size = if compact || w < 330. { 10. } else { 12. };
                     let painter = ui.painter();
-                    let val = painter.text(pos2(right, y), egui::Align2::RIGHT_CENTER,
-                        value, egui::FontId::proportional(size), pal::text());
-                    let clip = Rect::from_min_max(pos2(x, y - pitch / 2.), pos2((val.left() - 3.).max(x), y + pitch / 2.));
-                    painter.with_clip_rect(clip).text(pos2(x, y), egui::Align2::LEFT_CENTER,
-                        key, egui::FontId::proportional(size), pal::dim());
+                    let font = egui::FontId::proportional(size);
+                    let (label, reading) = system_pair(ui, key, value, right - x, font.clone());
+                    let val = painter.text(pos2(right, y), egui::Align2::RIGHT_CENTER, reading, font.clone(), pal::text());
+                    super::super::records::system::line_at(ui, pos2(x, y), val.left() - x - 3., label, font, pal::dim());
+                    let rect = Rect::from_min_max(pos2(x, y - pitch / 2.), pos2(right, y + pitch / 2.));
+                    let response = ui.interact(rect, ui.id().with(("departure", key)), egui::Sense::hover());
+                    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("{key} · {value}")));
+                    if label != *key || reading != *value { response.on_hover_text(format!("{key} · {value}")); }
                     painter.hline(x..=right, y + pitch * 0.5, Stroke::new(1., pal::separator()));
                 }
             }

@@ -379,48 +379,15 @@ impl NexusApp {
                         pos2(tx - 1., r.top()),
                         pos2(limit, r.bottom()),
                     ));
-                    let fit = |text: &str, font: FontId, spacing: f32| {
-                        let mut t = text.to_owned();
-                        while !t.is_empty()
-                            && widgets::line_width(ui, &t, font.clone())
-                                + spacing * t.chars().count() as f32
-                                > limit - tx
-                        {
-                            if t.ends_with('…') {
-                                t.pop();
-                            }
-                            t.pop();
-                            if !t.is_empty() {
-                                t.push('…');
-                            }
+                    let available = (limit - tx).max(1.);
+                    toolbar_line(&text_ui, pos2(tx, y - 7.), available, label, caption_font.clone(), 0.35, c.muted);
+                    toolbar_line(&text_ui, pos2(tx, y + 6.), available, value, font.clone(), 0., c.text);
+                    if i == 0 && !detail.is_empty() {
+                        let used = widgets::line_width(ui, value, font);
+                        let sub = FontId::proportional(10.);
+                        if used + widgets::line_width(ui, &detail, sub.clone()) <= available {
+                            tracked(&text_ui, pos2(tx + used, y + 6.), &detail, sub, 0., c.muted);
                         }
-                        t
-                    };
-                    tracked(
-                        &text_ui,
-                        pos2(tx, y - 7.),
-                        &fit(label, caption_font.clone(), 0.35),
-                        caption_font.clone(),
-                        0.35,
-                        c.muted,
-                    );
-                    tracked(
-                        &text_ui,
-                        pos2(tx, y + 6.),
-                        &fit(value, font.clone(), 0.),
-                        font.clone(),
-                        0.,
-                        c.text,
-                    );
-                    if i == 0 {
-                        tracked(
-                            &text_ui,
-                            pos2(tx + widgets::line_width(ui, value, font), y + 6.),
-                            &detail,
-                            FontId::proportional(10.),
-                            0.,
-                            c.muted,
-                        );
                     }
                     if !tiny {
                         icons::paint(ui, "down", pos2(r.right() - pad - 5.5, y), 11., c.muted);
@@ -518,6 +485,18 @@ impl NexusApp {
         }
         ui.data_mut(|d| d.insert_temp(key, open));
     }
+}
+
+// Measure letter spacing and elide in one native layout pass, even on a long
+// commander name. The full label stays on the focusable toolbar control.
+fn toolbar_line(ui: &Ui, at: egui::Pos2, width: f32, text: &str, font: FontId, spacing: f32, color: Color32) {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.sections[0].format.extra_letter_spacing = spacing;
+    job.wrap.max_width = width;
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    let line = ui.painter().layout_job(job);
+    ui.painter().galley(at - vec2(0., line.size().y / 2.), line, color);
 }
 
 // Keep the count inside the menu hit area and clear of the three dots.

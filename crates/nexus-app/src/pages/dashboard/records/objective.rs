@@ -613,11 +613,14 @@ impl View<'_> {
         let title_width = (w - tw - 6.).max(1.);
         // Use a second line only where it leaves room for the decision and actions.
         let wrap_title = remaining >= 112. && widgets::line_width(ui, &o.draft.title, bold(13.)) > title_width;
+        let mut extra = 0.;
         if wrap_title {
             let mut job = egui::text::LayoutJob::simple(o.draft.title.clone(), bold(13.), c.text, title_width);
-            job.wrap.max_rows = 2;
+            job.wrap.max_rows = if remaining >= 300. { 3 } else { 2 };
+            job.wrap.break_anywhere = !o.draft.title.contains(char::is_whitespace);
             let text = ui.painter().layout_job(job);
             let at = pos2(x, y + 3.);
+            extra = (text.size().y - 20.).max(14.);
             if text.elided {
                 ui.interact(Rect::from_min_size(at, text.size()), ui.id().with("objective-title"), egui::Sense::hover())
                     .on_hover_text(&o.draft.title);
@@ -633,7 +636,6 @@ impl View<'_> {
                 c.text,
             );
         }
-        let extra = if wrap_title { 14. } else { 0. };
         if self.trade_summary && remaining < 95. {
             let hint = self.mission.and_then(|m|m.action.as_deref()).unwrap_or(&decision).lines().next().unwrap_or(&decision);
             let button_width = widgets::line_width(ui, "Use mission system", bold(11.)) + 2. * ui.spacing().button_padding.x + 10.;
@@ -1659,6 +1661,23 @@ mod tests {
         });
         let title = screen.rect(&memory.objectives[0].draft.title);
         assert!(title.height() > 18.);
+        assert!(title.bottom() < screen.rect("Compare candidates").top());
+        screen.whole("Review plan");
+    }
+
+    #[test]
+    fn tall_objective_uses_room_for_long_titles_without_moving_actions_outside() {
+        let (model, mut memory) = mapping_fixture();
+        memory.objectives[0].draft.title = "Map the unexplored planets in the remote destination system".into();
+        let plan = Arc::new(fixture_input(&memory, 1, &model, true).generate(1).unwrap());
+        let view = View::new(model.active().unwrap(), Some(&memory), None, None, Some(&plan), true, Access::Editable);
+        let mut screen = Screen::new(272., 390.);
+        screen.settle(|ui| {
+            let rect = ui.available_rect_before_wrap();
+            view.card(ui, rect, Colors::new(ui.ctx().theme(), Default::default(), false), &mut Selection::default(), &mut None);
+        });
+        let title = screen.rect(&memory.objectives[0].draft.title);
+        assert!(title.height() > 32.);
         assert!(title.bottom() < screen.rect("Compare candidates").top());
         screen.whole("Review plan");
     }
