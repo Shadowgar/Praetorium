@@ -1668,7 +1668,7 @@ mod tests {
     #[test]
     fn tall_objective_uses_room_for_long_titles_without_moving_actions_outside() {
         let (model, mut memory) = mapping_fixture();
-        memory.objectives[0].draft.title = "Map the unexplored planets in the remote destination system".into();
+        memory.objectives[0].draft.title = "Map unexplored planets and moons in the remote system before returning".into();
         let plan = Arc::new(fixture_input(&memory, 1, &model, true).generate(1).unwrap());
         let view = View::new(model.active().unwrap(), Some(&memory), None, None, Some(&plan), true, Access::Editable);
         let mut screen = Screen::new(272., 390.);
@@ -1677,7 +1677,9 @@ mod tests {
             view.card(ui, rect, Colors::new(ui.ctx().theme(), Default::default(), false), &mut Selection::default(), &mut None);
         });
         let title = screen.rect(&memory.objectives[0].draft.title);
-        assert!(title.height() > 32.);
+        assert!(screen.text.iter().any(|(label, bounds, _, rows)| {
+            label == &memory.objectives[0].draft.title && *bounds == title && *rows == 3
+        }), "expected three visible title rows, got {title:?}");
         assert!(title.bottom() < screen.rect("Compare candidates").top());
         screen.whole("Review plan");
     }

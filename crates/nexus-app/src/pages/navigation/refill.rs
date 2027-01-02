@@ -446,14 +446,14 @@ mod tests {
         nav.refill.sample = sample;
         nav.refill.overheating = Some(true);
         let mut screen = crate::interaction::Screen::new(680., 590.);
-        let mut draw = |ui: &mut Ui| show(ui, &gs, &mut nav, None);
+        let mut draw = |ui: &mut Ui| show(ui, &gs, &mut nav, None, false);
         screen.settle(&mut draw);
         screen.click("Compare route and refill detours", &mut draw);
         for _ in 0..10 { screen.frame(vec![], &mut draw); }
         screen.rect("Overheating reported");
         assert!(screen.find("Prepare refill detour").is_none());
         nav.refill.overheating = Some(false);
-        let mut draw = |ui: &mut Ui| show(ui, &gs, &mut nav, None);
+        let mut draw = |ui: &mut Ui| show(ui, &gs, &mut nav, None, false);
         screen.settle(&mut draw);
         screen.rect("Potential scoop star");
         screen.click("Prepare refill detour", &mut draw);
