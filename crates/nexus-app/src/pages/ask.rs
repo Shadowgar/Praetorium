@@ -98,7 +98,14 @@ pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut Ai
         return setup(ui, st, ai, svc);
     }
     let cfg = ai.provider();
+    let context_requested = st.context_open;
     let action = chat(ui, svc, st, ai.provider, !cfg.tools_enabled(), ai.is_ready(), media);
+    if st.context_open && !context_requested {
+        // The dispatcher supplies current Watch and activity on the next frame.
+        // Wait for that snapshot so the dialog opens with all six controls.
+        ui.ctx().request_repaint();
+        return action;
+    }
     if st.context_open {
         let mut inspecting = false;
         let colors = crate::theme::workspace_colors();
@@ -107,7 +114,8 @@ pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut Ai
             .backdrop_color(egui::Color32::from_black_alpha(175))
             .show(ui.ctx(), |ui| {
                 let size = ui.ctx().content_rect().size() - egui::Vec2::splat(56.);
-                ui.set_width(size.x.min(1168.));
+                ui.style_mut().scroll_animation = egui::style::ScrollAnimation::none();
+                ui.set_width(size.x.clamp(1., 1168.));
                 ui.set_max_height(size.y.max(1.));
                 let first = std::mem::take(&mut st.focus_dialog);
                 ui.horizontal_wrapped(|ui| {
@@ -541,9 +549,11 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: Provi
             let available = ui.ctx().content_rect().size() - egui::Vec2::splat(56.);
             ui.set_width(available.x.clamp(1., 640.));
             ui.set_max_height(available.y.max(1.));
+            ui.style_mut().scroll_animation = egui::style::ScrollAnimation::none();
+            let first = std::mem::take(&mut st.focus_dialog);
             ui.horizontal_wrapped(|ui| {
                 let close = ui.button("Close");
-                if std::mem::take(&mut st.focus_dialog) { close.request_focus(); }
+                if first { close.request_focus(); }
                 if close.clicked() { st.voice_info = false; }
                 ui.label(RichText::new("Voice & speech options").font(crate::theme::bold(19.)));
             });
@@ -553,8 +563,9 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: Provi
             });
             ui.separator();
             let height = ui.available_height().max(1.);
-            ScrollArea::vertical().id_salt("ask-voice-options").min_scrolled_height(0.)
-                .max_height(height).show(ui, |ui| {
+            let mut area = ScrollArea::vertical().id_salt("ask-voice-options").min_scrolled_height(0.);
+            if first { area = area.vertical_scroll_offset(0.); }
+            area.max_height(height).show(ui, |ui| {
                     super::dashboard::page_detail(ui, height);
                     ui.spacing_mut().item_spacing = egui::vec2(12., 10.);
                     ui.columns(if ui.available_width() >= 480. { 2 } else { 1 }, |cols| {
@@ -594,6 +605,7 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: Provi
             centered(ui, COLUMN, |ui| {
                 if capabilities(ui, caller, text_only, ready) {
                     st.show_tools = false;
+                    st.focus_composer = true;
                 }
             });
         });
@@ -1313,14 +1325,17 @@ fn full_ask_attaches_watch_and_activity_without_sending_or_replacing_copies() {
     let mut screen = Screen::new(1220., 850.);
     let media = crate::game_media::Catalogue::load(&screen.ctx);
     let mut svc = AssistantService::default();
-    let mut st = AskUi { input: "Unsaved".into(), context_open: true, ..Default::default() };
+    let mut st = AskUi { input: "Unsaved".into(), ..Default::default() };
     let mut ai = AiSettings::default();
     let gs = nexus_model::GameState::default();
     let mut draw = |ui: &mut Ui| {
-        st.dashboard_records = Some(["Travel".into(), "Immediate · Low fuel".into()]);
+        if st.context_open {
+            st.dashboard_records = Some(["Travel".into(), "Immediate · Low fuel".into()]);
+        }
         assert!(matches!(show(ui, &mut svc, &mut st, &mut ai, &media, &gs, None, None), AskAction::None));
     };
     screen.settle(&mut draw);
+    screen.click(icon::PLUS, &mut draw);
     screen.click("Attach Operational Watch", &mut draw);
     screen.click("Attach Activity intelligence", &mut draw);
     screen.click("Return to composer", &mut draw);
