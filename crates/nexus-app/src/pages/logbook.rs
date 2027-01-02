@@ -38,6 +38,7 @@ pub struct LogbookUi {
     searched: String,
     search_scope: Arc<()>,
     source_generation: Option<u64>,
+    event_rows: EventRows,
 }
 
 impl LogbookUi {
@@ -56,6 +57,7 @@ impl LogbookUi {
     fn cancel_search(&mut self) {
         self.search_scope = Arc::new(());
         self.search_hits = Slot::default();
+        self.event_rows = EventRows::default();
     }
 
     pub fn preference(&self) -> Tab {
@@ -202,6 +204,33 @@ pub fn show_without_commander(ui: &mut Ui, st: &mut LogbookUi, index: &Arc<RwLoc
     }
 }
 
+/// Event-type filtering is incremental within one journal generation and search.
+/// Store ascending index positions so new observations never move an existing selection.
+#[derive(Default)]
+struct EventRows {
+    kind: Option<u16>,
+    scanned: usize,
+    positions: Vec<usize>,
+}
+
+impl EventRows {
+    fn filter<'a>(&'a mut self, idx: &JournalIndex, kind: Option<u16>, hits: Option<&'a [usize]>) -> Option<&'a [usize]> {
+        let count = hits.map_or(idx.len(), <[usize]>::len);
+        if self.kind != kind || count < self.scanned {
+            *self = Self { kind, ..Default::default() };
+        }
+        let Some(kind) = kind else { return hits };
+        for row in self.scanned..count {
+            let i = hits.map_or(row, |h| h[row]);
+            if idx.entries.get(i).is_some_and(|e| e.name == kind) {
+                self.positions.push(i);
+            }
+        }
+        self.scanned = count;
+        Some(&self.positions)
+    }
+}
+
 fn journal(ui: &mut Ui, st: &mut LogbookUi, index: &Arc<RwLock<JournalIndex>>) {
     // Scope the controls, search results and detail to the same index snapshot.
     let idx = index.read();
@@ -243,6 +272,7 @@ fn journal(ui: &mut Ui, st: &mut LogbookUi, index: &Arc<RwLock<JournalIndex>>) {
         if go && !needle.is_empty() && !st.search_hits.busy() {
             st.selected = None;
             st.searched.clone_from(&needle);
+            st.event_rows = EventRows::default();
             st.search_hits.last = None;
             let index = index.clone();
             st.search_scope = Arc::new(());
@@ -268,10 +298,12 @@ fn journal(ui: &mut Ui, st: &mut LogbookUi, index: &Arc<RwLock<JournalIndex>>) {
         _ if !st.search.trim().is_empty() => Some(&[][..]),
         _ => None,
     };
-    let entry = |i: usize| hits.map_or(i, |h| h[i]);
-    let rows = HistoryRows::new(hits.map_or(idx.len(), <[usize]>::len), hits.is_none() && st.event.is_none(), |i| {
-        idx.entries.get(entry(i)).is_some_and(|e| st.event.is_none_or(|id| e.name == id))
-    });
+    let indices = st.event_rows.filter(&idx, st.event, hits);
+    let count = indices.map_or(idx.len(), <[usize]>::len);
+    let entry = |row: usize| {
+        let i = count - 1 - row;
+        indices.map_or(i, |positions| positions[i])
+    };
     let kind = st.event.map(|id| idx.name(id)).unwrap_or("All events");
     let status = if st.search_hits.busy() { "Searching…" }
         else if matches!(&st.search_hits.last, Some(Err(_))) { "Search incomplete" }
@@ -279,16 +311,40 @@ fn journal(ui: &mut Ui, st: &mut LogbookUi, index: &Arc<RwLock<JournalIndex>>) {
             "New events available · select Search to refresh"
         }
         else if !st.search.trim().is_empty() && st.search_hits.last.is_none() { "Select Search to scan journal files" }
-        else if rows.len() == 0 && idx.is_empty() { "No events indexed" }
-        else if rows.len() == 0 { "No matching events" } else { "Newest first" };
-    widgets::footnote(ui, &format!("{kind} · {} events · {status}", rows.len()));
+        else if count == 0 && idx.is_empty() { "No events indexed" }
+        else if count == 0 { "No matching events" } else { "Newest first" };
+    let selected_row = st.selected.and_then(|i| {
+        let position = match indices {
+            Some(list) => list.binary_search(&i).ok()?,
+            None => i,
+        };
+        (position < count).then(|| count - 1 - position)
+    });
+    let mut reveal = None;
+    ui.horizontal_wrapped(|ui| {
+        widgets::footnote(ui, &format!("{kind} · {count} events · {status}"));
+        if count == 0 { return; }
+        let newer = selected_row.and_then(|row| row.checked_sub(1));
+        let older = selected_row.map_or(0, |row| row + 1);
+        for (label, key, target) in [
+            ("Newer", egui::Key::ArrowUp, newer),
+            (if selected_row.is_none() { "Select newest" } else { "Older" }, egui::Key::ArrowDown, (older < count).then_some(older)),
+        ] {
+            let response = ui.add_enabled(target.is_some(), egui::Button::new(label).small())
+                .on_hover_text(if key == egui::Key::ArrowUp { "Alt+Up" } else { "Alt+Down" });
+            if let Some(row) = target && (response.clicked() || ui.input_mut(|i| i.consume_key(egui::Modifiers::ALT, key))) {
+                st.selected = Some(entry(row));
+                reveal = Some(row);
+            }
+        }
+    });
     let inspector = widgets::inspector_limit(width, 640.0, 310.0, 460.0);
     let height = ui.available_height();
     let list = |ui: &mut Ui, selected: &mut Option<usize>| {
         let h = if inspector.is_some() { height } else { height * 0.53 };
         ui.set_max_height(h.max(152.0));
-        history_table(ui, &["When", "Event", "File"], rows.len(), true, |mut row| {
-            let i = entry(rows.at(row.index()));
+        history_table(ui, &["When", "Event", "File"], count, true, reveal, |mut row| {
+            let i = entry(row.index());
             let e = idx.entries[i];
             row.set_selected(*selected == Some(i));
             row.col(|ui| {
@@ -420,7 +476,7 @@ fn table(ui: &mut Ui, headers: &[&str], rows: usize, mut cell: impl FnMut(usize,
     if rows == 0 {
         widgets::footnote(ui, "No entries to show for this commander and filter.");
     }
-    history_table(ui, headers, rows, false, |mut row| {
+    history_table(ui, headers, rows, false, None, |mut row| {
         let i = row.index();
         for c in 0..headers.len() {
             row.col(|ui| cell(i, c, ui));
@@ -428,7 +484,7 @@ fn table(ui: &mut Ui, headers: &[&str], rows: usize, mut cell: impl FnMut(usize,
     });
 }
 
-fn history_table(ui: &mut Ui, headers: &[&str], rows: usize, selectable: bool, draw: impl FnMut(egui_extras::TableRow<'_, '_>)) {
+fn history_table(ui: &mut Ui, headers: &[&str], rows: usize, selectable: bool, reveal: Option<usize>, draw: impl FnMut(egui_extras::TableRow<'_, '_>)) {
     let width = ui.available_width();
     let height = (ui.available_height() - 54.0).max(90.0);
     egui::ScrollArea::horizontal().id_salt(headers).show(ui, |ui| {
@@ -439,6 +495,7 @@ fn history_table(ui: &mut Ui, headers: &[&str], rows: usize, selectable: bool, d
             .max_scroll_height(height).min_scrolled_height(80.0)
             .sense(if selectable { Sense::click() } else { Sense::hover() })
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
+        if let Some(row) = reveal { b = b.scroll_to_row(row, None); }
         for header in headers {
             let min: f32 = match *header {
                 "When" if selectable => 164.0,
@@ -561,7 +618,7 @@ mod tests {
         let mut draw = |ui: &mut Ui| {
             visited.clear();
             ui.label("Controls");
-            history_table(ui, &["When", "Event", "File"], 100_000, true, |mut row| {
+            history_table(ui, &["When", "Event", "File"], 100_000, true, None, |mut row| {
                 visited.push(row.index());
                 let value = format!("Entry {}", row.index());
                 row.col(|ui| { ui.label(value); });
@@ -577,6 +634,29 @@ mod tests {
         screen.scroll(140.0, 180.0, 8_000_000.0, &mut draw);
         screen.whole("Entry 0");
         screen.whole("Controls");
+    }
+
+    #[test]
+    fn journal_filter_appends_only_new_matching_positions() {
+        let mut idx = JournalIndex::default();
+        let file = idx.add_file("fixture.log".into());
+        let append = |idx: &mut JournalIndex, name: &'static str| {
+            let offset = idx.len() as u64;
+            idx.push_observation(IndexedObservation {
+                timestamp: Timestamp(2), source: LineSource { file, offset }, scope: 1,
+                fid: None, name, line: "fixture",
+            });
+        };
+        append(&mut idx, "Docked");
+        let mut rows = EventRows::default();
+        let kind = idx.id_of("Docked");
+        assert_eq!(rows.filter(&idx, kind, None).unwrap(), &[0]);
+        append(&mut idx, "Undocked");
+        append(&mut idx, "Docked");
+        assert_eq!(rows.filter(&idx, kind, None).unwrap(), &[0, 2]);
+        assert_eq!(rows.filter(&idx, kind, None).unwrap(), &[0, 2]);
+        assert_eq!(rows.filter(&idx, idx.id_of("Undocked"), None).unwrap(), &[1]);
+        assert_eq!(rows.filter(&idx, kind, Some(&[1, 2])).unwrap(), &[2]);
     }
 
     #[test]
@@ -628,6 +708,16 @@ mod tests {
         }
         screen.settle(&mut draw);
         screen.rect("3 events · Newest");
+        screen.click("Select newest", &mut draw);
+        screen.rect("Unknown commander · byte 29");
+        for pressed in [true, false] {
+            screen.frame(vec![egui::Event::Key { key: egui::Key::ArrowDown, physical_key: None,
+                pressed, repeat: false, modifiers: egui::Modifiers::ALT }], &mut draw);
+        }
+        screen.settle(&mut draw);
+        screen.rect("F2 · byte 15");
+        screen.click("Newer", &mut draw);
+        screen.rect("Unknown commander · byte 29");
         let extra = index.read().entries[0];
         index.write().entries.push(extra);
         screen.settle(&mut draw);
