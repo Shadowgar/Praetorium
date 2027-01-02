@@ -810,6 +810,22 @@ pub(super) fn selected_time(ui: &mut Ui, observed: i64) {
     ui.small(format!("Selected · {}", facts::stamp(nexus_journal::Timestamp(observed))));
 }
 
+/// Page through the body only. Measure the viewport after fixed headers and actions.
+pub(super) fn page_detail(ui: &mut Ui, height: f32) {
+    let direction = ui.input_mut(|input| {
+        if input.consume_key(egui::Modifiers::NONE, egui::Key::PageDown) {
+            -1.
+        } else if input.consume_key(egui::Modifiers::NONE, egui::Key::PageUp) {
+            1.
+        } else {
+            0.
+        }
+    });
+    if direction != 0. {
+        ui.scroll_with_delta(egui::vec2(0., direction * (height - 32.).max(1.)));
+    }
+}
+
 pub(super) fn context_spacing(ui:&mut Ui) {
     let gap=if ui.ctx().content_rect().width()<=1280. {7.} else {10.};
     ui.spacing_mut().item_spacing=egui::Vec2::splat(gap);

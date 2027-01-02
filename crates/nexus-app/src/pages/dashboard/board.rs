@@ -1594,18 +1594,7 @@ pub(crate) fn render(
                     area = area.vertical_scroll_offset(0.);
                 }
                 let content = |ui: &mut Ui| {
-                    let direction = ui.input_mut(|i| {
-                        if i.consume_key(Modifiers::NONE, Key::PageDown) {
-                            -1.
-                        } else if i.consume_key(Modifiers::NONE, Key::PageUp) {
-                            1.
-                        } else {
-                            0.
-                        }
-                    });
-                    if direction != 0. {
-                        ui.scroll_with_delta(egui::vec2(0., direction * (available.y - 98.).max(1.)));
-                    }
+                    page_detail(ui, viewport);
                     match section {
                         Section::Commander | Section::Session | Section::Holdings | Section::Connections | Section::Location | Section::System | Section::Route | Section::Environment | Section::Objective => unreachable!("structured records use the shared frame"),
                         Section::Ship => {
@@ -2718,7 +2707,7 @@ mod tests {
                 None,
                 Connections::default(),
             );
-            if matches!(action, Some(Action::Open(Page::Navigation))) {
+            if matches!(action, Some(Action::InspectNavigation(crate::pages::navigation::Reveal::Fuel))) {
                 navigated.set(true);
             }
         };

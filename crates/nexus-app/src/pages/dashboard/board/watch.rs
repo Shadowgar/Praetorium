@@ -567,26 +567,24 @@ fn row<const N: usize>(ui: &mut Ui, c: Colors, weights: [f32; N], cells: [&str; 
 fn register(ui: &mut Ui, c: Colors, b: &Board, items: &[Notice], status: &str) {
     panel(ui, c, "Evidence register", |ui| {
         let weights = [0.25, 0.15, 0.42, 0.18];
-        row(
-            ui,
-            c,
-            weights,
-            ["Observation", "Priority", "Evidence", "State"],
-            true,
-        );
+        let stacked = ui.available_width() < 580.;
+        if !stacked {
+            row(ui, c, weights, ["Observation", "Priority", "Evidence", "State"], true);
+        }
         for a in items {
             let state = if b.acknowledged.contains(&a.text) {
                 "Acknowledged / unresolved"
             } else {
                 "Open"
             };
-            row(
-                ui,
-                c,
-                weights,
-                [a.text, a.severity, &evidence(a, status), state],
-                false,
-            );
+            if stacked {
+                ui.strong(a.text);
+                ui.colored_label(tone(a, c), format!("{} · {state}", a.severity));
+                ui.add(egui::Label::new(evidence(a, status)).wrap());
+                ui.separator();
+            } else {
+                row(ui, c, weights, [a.text, a.severity, &evidence(a, status), state], false);
+            }
         }
         if items.is_empty() {
             ui.label("No current observations reported.");
@@ -683,40 +681,43 @@ pub(super) fn detail(
             .or(items.first())
             .map(|a| a.text);
     }
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.set_width((ui.available_width() - 295.).max(140.));
-            ui.label(RichText::new("Operational watch").font(bold(20.)));
-            ui.small(if crate::launch::isolated() {
-                "Dashboard · isolated observations"
-            } else {
-                "Dashboard · reported observations"
+    let heading = |ui: &mut Ui| {
+        ui.label(RichText::new("Operational watch").font(bold(20.)));
+        ui.small(if crate::launch::isolated() {
+            "Dashboard · isolated observations"
+        } else {
+            "Dashboard · reported observations"
+        });
+    };
+    let mut controls = |ui: &mut Ui| {
+        let dismiss = ui.button("Close");
+        if opened { dismiss.request_focus(); }
+        *close = dismiss.clicked();
+        if ui.button(if b.expanded { "Restore" } else { "Expand" }).clicked() {
+            b.expanded = !b.expanded;
+        }
+        if let Some(old) = b.previous && ui.button("Back to details").clicked() {
+            *next = old;
+        }
+    };
+    if ui.available_width() < 510. {
+        heading(ui);
+        ui.horizontal_wrapped(|ui| controls(ui));
+    } else {
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width() - 295.);
+                heading(ui);
             });
+            ui.with_layout(Layout::right_to_left(Align::Center), controls);
         });
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let dismiss = ui.button("Close");
-            if opened {
-                dismiss.request_focus();
-            }
-            *close = dismiss.clicked();
-            if ui
-                .button(if b.expanded { "Restore" } else { "Expand" })
-                .clicked()
-            {
-                b.expanded = !b.expanded;
-            }
-            if let Some(old) = b.previous
-                && ui.button("Back to details").clicked()
-            {
-                *next = old;
-            }
-        });
-    });
+    }
     ui.separator();
     let tall = ui.ctx().content_rect().height() >= 660.;
     if tall {
         ui.add_space(12.);
     }
+    let previous_tab = b.watch_tab;
     if ui.small_button("Explain relevant terminology").clicked() {
         b.watch_tab = 2;
     }
@@ -728,29 +729,35 @@ pub(super) fn detail(
     );
     ui.add_space(8.);
     let mut area = egui::ScrollArea::vertical().id_salt(("watch-body", b.watch_tab));
-    if opened {
+    if opened || previous_tab != b.watch_tab {
         area = area.vertical_scroll_offset(0.);
     }
+    let height = (ui.available_height() - if tall { 52. } else { 6. }).max(1.);
     area
         .auto_shrink([false, true])
-        .max_height((ui.available_height() - if tall { 52. } else { 6. }).max(1.))
-        .show(ui, |ui| match b.watch_tab {
-            1 => register(ui, c, b, items, status),
-            2 => policy(ui, c),
-            _ => {
-                if let Source::Reading { data, .. } = source && let Some(state) = &data.legal_state {
-                    ui.label(format!("Reported legal state · {state} · {}", data.timestamp));
-                }
-                if !gs.liabilities.is_empty() {
-                    ui.strong("Unsettled in available journal records");
-                    for debt in gs.liabilities.iter().rev() {
-                        ui.label(egui::RichText::new(debt.label()).color(c.secondary));
+        .min_scrolled_height(0.)
+        .max_height(height)
+        .show(ui, |ui| {
+            page_detail(ui, height);
+            match b.watch_tab {
+                1 => register(ui, c, b, items, status),
+                2 => policy(ui, c),
+                _ => {
+                    attention(ui, c, b, items, status, dest);
+                    if let Source::Reading { data, retained, .. } = source && let Some(state) = &data.legal_state {
+                        let scope = retained.unwrap_or("Reported");
+                        ui.label(format!("{scope} · legal state · {state} · {}", data.timestamp));
                     }
-                    ui.label("Check Transactions for the issuer. For fines, check the local authority contact. For bounties, verify eligibility and consequences before using Interstellar Factors or handing yourself in.");
-                    ui.separator();
-                }
-                attention(ui, c, b, items, status, dest)
-            },
+                    if !gs.liabilities.is_empty() {
+                        ui.strong("Unsettled in available journal records");
+                        for debt in gs.liabilities.iter().rev() {
+                            ui.label(egui::RichText::new(debt.label()).color(c.text));
+                        }
+                        ui.label("Check Transactions for the issuer. For fines, check the local authority contact. For bounties, verify eligibility and consequences before using Interstellar Factors or handing yourself in.");
+                        ui.separator();
+                    }
+                },
+            }
         });
     if tall {
         ui.add_space(7.);
@@ -852,6 +859,23 @@ pub(super) fn preview(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn watch_compact_register_preserves_source_and_acknowledgement() {
+        let mut screen = crate::interaction::Screen::new(390., 580.);
+        let items = [Notice { text: "Outstanding bounty", severity: "Immediate",
+            response: "Check Transactions", page: Page::Logbook }];
+        let mut board = Board::default();
+        board.acknowledged.push(items[0].text);
+        screen.settle(|ui| {
+            let c = Colors::new(ui.ctx().theme(), Default::default(), false);
+            register(ui, c, &board, &items, "unrelated cockpit time");
+        });
+        screen.whole("Outstanding bounty");
+        screen.whole("Immediate · Acknowledged / unresolved");
+        screen.rect("CommitCrime");
+        assert!(!evidence(&items[0], "unrelated cockpit time").contains("cockpit time"));
+    }
 
     #[test]
     fn quiet_and_immediate_watch_keep_queue_access_at_reference_breakpoints(){

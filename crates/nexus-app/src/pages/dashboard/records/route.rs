@@ -735,10 +735,16 @@ impl View<'_> {
             "Details"
         };
         let mut edge = right;
+        // The whole tile opens details. Preserve the distinct workspace action first.
+        let header = widgets::line_width(ui, "NAVIGATION", bold(if w < 185. { 9. } else { 11. })) + 31.;
+        let open_size = widgets::line_width(ui, "Open", FontId::proportional(10.)) + 21.;
         for (title, page) in [(detail, None), ("Open", Some(Page::Navigation))] {
             let size = widgets::line_width(ui, title, FontId::proportional(10.)) + 21.;
-            if edge - size < left + 108. {
-                if page.is_some() && edge - left >= 133. {
+            if page.is_none() && edge - size - 4. - open_size < left + header {
+                continue;
+            }
+            if edge - size < left + header {
+                if page.is_some() && edge - left >= header + 22. {
                     let rect = Rect::from_center_size(pos2(edge - 11., center), vec2(22., head - 1.));
                     let open = hit(ui, rect, "navigation-compact", "Open Navigation workspace", None, true)
                         .on_hover_text("Open Navigation workspace");
@@ -2217,6 +2223,30 @@ mod tests {
         screen.whole("Last recorded fuel");
         g.fleet.measurements.fuel_capacity = Some(8.);
         assert!(view(&g).fuel_source().contains("no ratio"));
+    }
+
+    #[test]
+    fn m1_compact_route_keeps_workspace_and_inspector_distinct() {
+        let mut screen = Screen::new(182., 195.);
+        let g = game();
+        let v = view(&g);
+        let mut state = Selection::default();
+        state.bind(&v);
+        let workspace = std::cell::Cell::new(false);
+        let details = std::cell::Cell::new(false);
+        let mut draw = |ui: &mut Ui| {
+            let c = Colors::new(ui.ctx().theme(), Default::default(), false);
+            let mut dest = None;
+            if v.card(ui, ui.available_rect_before_wrap(), c, &mut state, &mut dest) {
+                details.set(true);
+            }
+            if matches!(dest, Some(Action::Open(Page::Navigation))) { workspace.set(true); }
+        };
+        screen.settle(&mut draw);
+        screen.click("Open", &mut draw);
+        assert!(workspace.get() && !details.get());
+        screen.click("NAVIGATION", &mut draw);
+        assert!(details.get());
     }
 
     #[test]

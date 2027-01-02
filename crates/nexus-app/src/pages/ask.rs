@@ -123,10 +123,12 @@ pub fn show(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, ai: &mut Ai
                     }
                 });
                 ui.separator();
+                let height = ui.available_height().max(1.);
                 let mut area = ScrollArea::vertical().id_salt("ask-context-records")
-                    .min_scrolled_height(0.).max_height(ui.available_height().max(1.));
+                    .min_scrolled_height(0.).max_height(height);
                 if first { area = area.vertical_scroll_offset(0.); }
                 area.show(ui, |ui| {
+                    super::dashboard::page_detail(ui, height);
                     super::dashboard::context_heading(ui);
                     ui.strong("General Ask · Select records");
                     if !gs.last_event.is_zero() { ui.small(format!("Journal · {}", gs.last_event.to_local_string("%d %b %Y, %H:%M:%S"))); }
@@ -550,8 +552,10 @@ fn chat(ui: &mut Ui, svc: &mut AssistantService, st: &mut AskUi, provider: Provi
                 ui.label(if st.spoken_alerts { "Speech enabled" } else { "Speech disabled" });
             });
             ui.separator();
+            let height = ui.available_height().max(1.);
             ScrollArea::vertical().id_salt("ask-voice-options").min_scrolled_height(0.)
-                .max_height(ui.available_height().max(1.)).show(ui, |ui| {
+                .max_height(height).show(ui, |ui| {
+                    super::dashboard::page_detail(ui, height);
                     ui.spacing_mut().item_spacing = egui::vec2(12., 10.);
                     ui.columns(if ui.available_width() >= 480. { 2 } else { 1 }, |cols| {
                         for (i, (title, body)) in [
@@ -1249,6 +1253,12 @@ fn six_dashboard_copies_survive_short_ask_and_keep_the_draft() {
     screen.settle(&mut draw);
     screen.click(icon::PLUS, &mut draw);
     let back = screen.rect("Return to composer");
+    let title = screen.rect("Context for your next message");
+    screen.key(egui::Key::PageDown, &mut draw);
+    assert!(screen.find("Context for your next message").is_none());
+    assert_eq!(back, screen.rect("Return to composer"));
+    screen.key(egui::Key::PageUp, &mut draw);
+    assert_eq!(title, screen.rect("Context for your next message"));
     screen.scroll(210., 310., -2400., &mut draw);
     assert_eq!(back, screen.rect("Return to composer"));
     screen.click("Return to composer", &mut draw);

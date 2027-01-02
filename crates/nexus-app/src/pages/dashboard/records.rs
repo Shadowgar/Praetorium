@@ -3,8 +3,10 @@ use super::super::Page;
 use super::*;
 use crate::app::shell::{focus, foundation::Colors, hit, icons, tracked};
 use crate::theme::bold;
-use egui::{FontId, Id, Key, Margin, Modifiers, Rect, pos2, vec2};
+use egui::{FontId, Id, Margin, Rect, pos2, vec2};
 use facts::stamp;
+#[cfg(test)]
+use egui::Key;
 pub(super) mod system;
 pub(super) mod route;
 pub(super) mod environment;
@@ -357,18 +359,7 @@ impl Records<'_> {
                 area = area.id_salt(("environment", panel.view.identity));
             }
             let content = |ui: &mut Ui| {
-                let direction = ui.input_mut(|i| {
-                    if i.consume_key(Modifiers::NONE, Key::PageDown) {
-                        -1.
-                    } else if i.consume_key(Modifiers::NONE, Key::PageUp) {
-                        1.
-                    } else {
-                        0.
-                    }
-                });
-                if direction != 0. {
-                    ui.scroll_with_delta(vec2(0., direction * (height - 32.).max(1.)));
-                }
+                page_detail(ui, height);
                 let pad = if fixed_summary {
                     Margin::symmetric(margin as i8, 1)
                 } else if small {
