@@ -72,6 +72,16 @@ pub(super) struct Records<'a> {
     pub activity: Option<&'a str>,
 }
 
+fn connection_target(page: Page, services: &Connections, has_commander: bool) -> Action {
+    use crate::pages::navigation::Reveal;
+    match page {
+        Page::Settings if !has_commander => Action::JournalSettings,
+        Page::Navigation if services.failed_request.is_some() => Action::InspectNavigation(Reveal::Failure),
+        Page::Navigation if services.itinerary_issue.is_some() => Action::InspectNavigation(Reveal::Recovery),
+        _ => Action::Open(page),
+    }
+}
+
 pub(crate) fn toolbar_open(ui: &Ui) -> bool {
     ui.data(|d| d.get_temp::<Section>(Id::new("dashboard-details")))
         .is_some_and(|s| matches!(s, Section::Commander | Section::Session | Section::Holdings | Section::Connections))
@@ -403,7 +413,7 @@ impl Records<'_> {
                         _=>{
                             layout.group(ui,"Journal coverage",|ui|{
                                 ui.label("No active commander record is available. Check the journal source in Settings.");
-                                if action(ui,c,"Open Settings"){*destination=Some(Action::Open(Page::Settings));}
+                                if action(ui,c,"Open Settings"){*destination=Some(Action::JournalSettings);}
                             });
                         }
                     }
@@ -1452,7 +1462,7 @@ impl Records<'_> {
                         page.label()
                     },
                 ) {
-                    *dest = Some(Action::Open(page));
+                    *dest = Some(connection_target(page, svc, self.gs.is_some()));
                 }
             }
         });
@@ -1501,6 +1511,18 @@ mod tests {
             screen.click(label, &mut draw);
             assert!(matches!(target, Some(Action::Holdings(page)) if page == expected));
         }
+    }
+
+    #[test]
+    fn connections_reveal_the_reported_navigation_error_and_journal_setup() {
+        use crate::pages::navigation::Reveal;
+        let mut svc = Connections::default();
+        assert!(matches!(connection_target(Page::Settings, &svc, false), Action::JournalSettings));
+        assert!(matches!(connection_target(Page::Settings, &svc, true), Action::Open(Page::Settings)));
+        svc.itinerary_issue = Some("Itinerary not restored");
+        assert!(matches!(connection_target(Page::Navigation, &svc, true), Action::InspectNavigation(Reveal::Recovery)));
+        svc.failed_request = Some(1);
+        assert!(matches!(connection_target(Page::Navigation, &svc, true), Action::InspectNavigation(Reveal::Failure)));
     }
 
     #[test]

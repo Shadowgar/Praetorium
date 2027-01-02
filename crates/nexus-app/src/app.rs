@@ -601,12 +601,12 @@ impl NexusApp {
 
     fn commander_menu(&mut self, ui: &Ui, trigger: &egui::Response) {
         let about = concat!("Praetorium ", env!("CARGO_PKG_VERSION"), "\nBased on Elite Nexus by CMDR Alka Uruskan and contributors.");
-        let status = self.core.status.read().clone();
-        let model = self.core.model.clone();
-        let model = model.read();
-        let gs = model.active().filter(|_| matches!(status.phase, Phase::Live));
-        let live = self.live_run() && game_live(true, status.last_live, gs);
         workspace_popup(ui, trigger, |ui| {
+            let status = self.core.status.read().clone();
+            let model = self.core.model.clone();
+            let model = model.read();
+            let gs = model.active().filter(|_| matches!(status.phase, Phase::Live));
+            let live = self.live_run() && game_live(true, status.last_live, gs);
             if nav_row(ui, icon::NOTE_PENCIL, "New conversation", false).clicked() {
                 self.assistant.clear();
                 self.open_workspace(Page::Ask);
@@ -2028,6 +2028,7 @@ impl NexusApp {
             self.assistant.replace_source();
             self.frontier.retire_source();
             self.ask_ui.retire_draft(ctx);
+            pages::dashboard::retire_inspector(ctx);
             self.board = Default::default();
             #[cfg(debug_assertions)]
             { self.objective_review = None; }

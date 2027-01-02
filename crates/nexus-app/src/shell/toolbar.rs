@@ -183,6 +183,7 @@ impl NexusApp {
             }
         }
         let unavailable = gs.is_none();
+        let scope = (model.source_generation(), model.active_generation());
         drop(model);
         let bg = if ui.visuals().dark_mode {
             Color32::from_rgb(17, 22, 28)
@@ -414,6 +415,13 @@ impl NexusApp {
         }
         if (unavailable || self.page != Page::Dashboard) && pages::dashboard::toolbar_open(ui) {
             let model = self.core.model.read();
+            if scope != (model.source_generation(), model.active_generation())
+                || self.navigation_scope.is_some_and(|bound| bound != scope)
+            {
+                pages::dashboard::retire_inspector(ui.ctx());
+                ui.ctx().request_repaint();
+                return;
+            }
             let records = self.service_records(&model, live, &status, c);
             let memory = self.objectives.memory(&model).filter(|_| !unavailable);
             let source = status.cockpit.view(&model, live, self.game_process.running(), Timestamp::now());
@@ -421,6 +429,18 @@ impl NexusApp {
                 model.active().filter(|_| !unavailable), &self.settings.colonisation.hidden, memory, live, &source);
             drop(model);
             match target {
+                Some(pages::dashboard::Action::JournalSettings) => {
+                    self.settings_ui.show_journal(ui.ctx());
+                    self.open_workspace(Page::Settings);
+                }
+                Some(pages::dashboard::Action::InspectNavigation(target)) => {
+                    self.nav.reveal = Some(target);
+                    self.open_workspace(Page::Navigation);
+                }
+                Some(pages::dashboard::Action::Open(Page::Objectives)) => {
+                    self.objective_ui.dashboard_entry(false);
+                    self.open_workspace(Page::Objectives);
+                }
                 Some(pages::dashboard::Action::Open(page)) => self.open_workspace(page),
                 Some(pages::dashboard::Action::Holdings(page)) => self.inspect_holdings(page),
                 Some(pages::dashboard::Action::CombatClaims(bond)) => self.inspect_claims(bond),

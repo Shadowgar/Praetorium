@@ -31,7 +31,7 @@ pub struct LogbookUi {
     pub event: Option<u16>,
     pub selected: Option<usize>,
     detail: Option<EventDetail>,
-    reveal_legal: bool,
+    reveal_latest: bool,
     pub search: String,
     /// Entry indices matching the full-text search.
     search_hits: Slot<Result<(usize, Vec<usize>), String>>,
@@ -45,13 +45,13 @@ impl LogbookUi {
     pub(crate) fn inspect_history(&mut self, ledger: bool) {
         self.tab = if ledger { Tab::Ledger } else { Tab::Activity };
         self.filter.clear();
-        self.reveal_legal = false;
+        self.reveal_latest = true;
     }
 
     pub(crate) fn inspect_legal(&mut self) {
         self.tab = Tab::Legal;
         self.filter.clear();
-        self.reveal_legal = true;
+        self.reveal_latest = true;
     }
 
     fn cancel_search(&mut self) {
@@ -72,20 +72,23 @@ impl LogbookUi {
 }
 
 pub fn show(ui: &mut Ui, gs: &nexus_model::GameState, st: &mut LogbookUi, index: &Arc<RwLock<JournalIndex>>) {
-    viewport(ui, |ui| content(ui, gs, st, index));
+    let reveal = std::mem::take(&mut st.reveal_latest);
+    viewport(ui, reveal, |ui| content(ui, gs, st, index, reveal));
 }
 
-fn viewport(ui: &mut Ui, draw: impl FnOnce(&mut Ui)) {
+fn viewport(ui: &mut Ui, reveal: bool, draw: impl FnOnce(&mut Ui)) {
     let bottom = ui.max_rect().bottom();
     // The dispatcher leaves Logbook unscrolled. Only overflow from short clients
     // scrolls the controls. The historical bodies always get a finite viewport.
-    egui::ScrollArea::vertical().id_salt("logbook-page").show(ui, |ui| {
+    let area = egui::ScrollArea::vertical().id_salt("logbook-page");
+    let area = if reveal { area.vertical_scroll_offset(0.) } else { area };
+    area.show(ui, |ui| {
         let rect = egui::Rect::from_min_max(ui.next_widget_position(), egui::pos2(ui.max_rect().right(), bottom));
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), draw);
     });
 }
 
-fn content(ui: &mut Ui, gs: &nexus_model::GameState, st: &mut LogbookUi, index: &Arc<RwLock<JournalIndex>>) {
+fn content(ui: &mut Ui, gs: &nexus_model::GameState, st: &mut LogbookUi, index: &Arc<RwLock<JournalIndex>>, reveal: bool) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(12.0, 10.0);
         if let Some(t) = crate::widgets::tabs(ui, st.tab, &[(Tab::Activity, "Activity"), (Tab::Journal, "All commanders"), (Tab::Jumps, "Travel"), (Tab::Docks, "Docking"), (Tab::Ledger, "Credits ledger"), (Tab::Legal, "Legal")]) {
@@ -103,7 +106,7 @@ fn content(ui: &mut Ui, gs: &nexus_model::GameState, st: &mut LogbookUi, index: 
     match st.tab {
         Tab::Activity => {
             let rows = HistoryRows::new(gs.feed.len(), f.is_empty(), |i| { let x = &gs.feed[i]; matches(&x.text) || matches(&x.event) });
-            table(ui, &["When", "Event", "Details"], rows.len(), |i, col, ui| {
+            table(ui, &["When", "Event", "Details"], rows.len(), reveal, |i, col, ui| {
                 let r = &gs.feed[rows.at(i)];
                 match col {
                     0 => ui.label(RichText::new(r.ts.to_local_string("%d %b %H:%M:%S")).color(pal::faint())),
@@ -131,7 +134,7 @@ fn content(ui: &mut Ui, gs: &nexus_model::GameState, st: &mut LogbookUi, index: 
             });
             ui.add_space(6.0);
             let rows = HistoryRows::new(h.jumps.len(), f.is_empty(), |i| { let j = &h.jumps[i]; matches(&j.system) });
-            table(ui, &["When", "System", "Distance", "Fuel used"], rows.len(), |i, col, ui| {
+            table(ui, &["When", "System", "Distance", "Fuel used"], rows.len(), reveal, |i, col, ui| {
                 let j = &h.jumps[rows.at(i)];
                 match col {
                     0 => ui.label(RichText::new(j.ts.to_local_string("%d %b %H:%M")).color(pal::faint())),
@@ -143,7 +146,7 @@ fn content(ui: &mut Ui, gs: &nexus_model::GameState, st: &mut LogbookUi, index: 
         }
         Tab::Docks => {
             let rows = HistoryRows::new(gs.history.docks.len(), f.is_empty(), |i| { let d = &gs.history.docks[i]; matches(&d.station) || matches(&d.system) });
-            table(ui, &["When", "Station", "Type", "System"], rows.len(), |i, col, ui| {
+            table(ui, &["When", "Station", "Type", "System"], rows.len(), reveal, |i, col, ui| {
                 let d = &gs.history.docks[rows.at(i)];
                 match col {
                     0 => ui.label(RichText::new(d.ts.to_local_string("%d %b %H:%M")).color(pal::faint())),
@@ -155,8 +158,7 @@ fn content(ui: &mut Ui, gs: &nexus_model::GameState, st: &mut LogbookUi, index: 
         }
         Tab::Legal => {
             let mut area = egui::ScrollArea::vertical().id_salt("legal-records");
-            if std::mem::take(&mut st.reveal_legal) {
-                ui.scroll_to_cursor(Some(egui::Align::TOP));
+            if reveal {
                 area = area.vertical_scroll_offset(0.);
             }
             area.show(ui, |ui| {
@@ -182,7 +184,7 @@ fn content(ui: &mut Ui, gs: &nexus_model::GameState, st: &mut LogbookUi, index: 
         }
         Tab::Ledger => {
             let rows = HistoryRows::new(gs.history.ledger.len(), f.is_empty(), |i| { let e = &gs.history.ledger[i]; matches(&e.note) || matches(e.category.label()) });
-            table(ui, &["When", "Category", "Amount", "Note"], rows.len(), |i, col, ui| {
+            table(ui, &["When", "Category", "Amount", "Note"], rows.len(), reveal, |i, col, ui| {
                 let e = &gs.history.ledger[rows.at(i)];
                 match col {
                     0 => ui.label(RichText::new(e.ts.to_local_string("%d %b %H:%M")).color(pal::faint())),
@@ -200,7 +202,7 @@ pub fn show_without_commander(ui: &mut Ui, st: &mut LogbookUi, index: &Arc<RwLoc
         st.tab = Tab::Journal;
     }
     if st.tab == Tab::Journal {
-        viewport(ui, |ui| journal(ui, st, index));
+        viewport(ui, false, |ui| journal(ui, st, index));
     }
 }
 
@@ -472,11 +474,11 @@ impl HistoryRows {
     }
 }
 
-fn table(ui: &mut Ui, headers: &[&str], rows: usize, mut cell: impl FnMut(usize, usize, &mut Ui)) {
+fn table(ui: &mut Ui, headers: &[&str], rows: usize, reveal: bool, mut cell: impl FnMut(usize, usize, &mut Ui)) {
     if rows == 0 {
         widgets::footnote(ui, "No entries to show for this commander and filter.");
     }
-    history_table(ui, headers, rows, false, None, |mut row| {
+    history_table(ui, headers, rows, false, (reveal && rows > 0).then_some(0), |mut row| {
         let i = row.index();
         for c in 0..headers.len() {
             row.col(|ui| cell(i, c, ui));
@@ -531,10 +533,11 @@ mod tests {
         let mut log = LogbookUi { tab: Tab::Journal, filter: "old".into(), ..Default::default() };
         log.inspect_legal();
         assert_eq!(log.tab, Tab::Legal);
-        assert!(log.filter.is_empty() && log.reveal_legal);
+        assert!(log.filter.is_empty() && log.reveal_latest);
         log.retire_scope();
-        assert!(!log.reveal_legal);
+        assert!(!log.reveal_latest);
         log.inspect_history(true);
+        assert!(log.reveal_latest);
         assert_eq!(log.tab, Tab::Ledger);
         log.inspect_history(false);
         assert_eq!(log.tab, Tab::Activity);
