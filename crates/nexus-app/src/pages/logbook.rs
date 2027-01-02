@@ -41,6 +41,12 @@ pub struct LogbookUi {
 }
 
 impl LogbookUi {
+    pub(crate) fn inspect_history(&mut self, ledger: bool) {
+        self.tab = if ledger { Tab::Ledger } else { Tab::Activity };
+        self.filter.clear();
+        self.reveal_legal = false;
+    }
+
     pub(crate) fn inspect_legal(&mut self) {
         self.tab = Tab::Legal;
         self.filter.clear();
@@ -471,6 +477,10 @@ mod tests {
         assert!(log.filter.is_empty() && log.reveal_legal);
         log.retire_scope();
         assert!(!log.reveal_legal);
+        log.inspect_history(true);
+        assert_eq!(log.tab, Tab::Ledger);
+        log.inspect_history(false);
+        assert_eq!(log.tab, Tab::Activity);
     }
 
     #[test]

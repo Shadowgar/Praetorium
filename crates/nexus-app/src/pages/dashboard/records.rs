@@ -1158,6 +1158,9 @@ impl Records<'_> {
                 if action(ui, l.0, "Open Statistics workspace →") {
                     *destination = Some(Action::Open(Page::Statistics));
                 }
+                if action(ui, l.0, "Credits ledger") {
+                    *destination = Some(Action::Holdings(Page::Logbook));
+                }
                 let key = ui.make_persistent_id("balance-history");
                 let mut open = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
                 if action(
@@ -1489,6 +1492,15 @@ mod tests {
         assert!(screen.find("95,054,000").is_none());
         screen.click("Market",&mut draw);
         assert!(matches!(destination,Some(Action::Open(Page::Market))));
+        for (label, expected) in [("Exploration", Page::Exploration), ("Exobiology", Page::Exobiology), ("Missions", Page::Missions)] {
+            let mut target = None;
+            let mut draw = |ui: &mut Ui| {
+                records.show(ui.ctx(), &mut section, &mut expanded, &mut target, None, None, None, None);
+            };
+            screen.settle(&mut draw);
+            screen.click(label, &mut draw);
+            assert!(matches!(target, Some(Action::Holdings(page)) if page == expected));
+        }
     }
 
     #[test]

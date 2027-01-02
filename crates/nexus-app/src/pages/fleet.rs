@@ -25,6 +25,7 @@ pub enum Tab {
 #[derive(Default)]
 pub struct FleetUi {
     pub selected: Option<u64>,
+    reveal_active: bool,
     pub tab: Tab,
     buy: BuyUi,
     plan: plan::PlanUi,
@@ -36,6 +37,13 @@ pub struct FleetUi {
 }
 
 impl FleetUi {
+    pub(crate) fn inspect_active(&mut self) {
+        self.tab = Tab::Ships;
+        // Follow the live selection until a specific stored ship is chosen.
+        self.selected = None;
+        self.reveal_active = true;
+    }
+
     pub(crate) fn review_combat(&mut self, gs: &GameState) {
         self.tab = Tab::Plan;
         self.plan.review_combat(gs);
@@ -71,6 +79,7 @@ impl FleetUi {
 
     pub fn retire_commander_results(&mut self) {
         self.selected = None;
+        self.reveal_active = false;
         self.plan.retire_ship_context();
         self.buy = BuyUi::default();
     }
@@ -351,6 +360,11 @@ fn ships_tab(ui: &mut Ui, gs: &GameState, st: &mut FleetUi, media: &Catalogue) -
         empty(ui, icon::ROCKET, "No ships yet", "Your ships appear once the game records them: the one you fly when you start the game, the others when you open a shipyard.");
         return None;
     }
+    let reveal = std::mem::take(&mut st.reveal_active);
+    let scroll = |id: egui::Id| {
+        let area = egui::ScrollArea::vertical().id_salt(id);
+        if reveal { area.vertical_scroll_offset(0.) } else { area }
+    };
     let selected = st.selected.or_else(|| gs.fleet.current().map(|ship| ship.id));
     let mut ships: Vec<&Ship> = gs.fleet.ships.values().collect();
     ships.sort_by(|a, b| (Some(b.id) == gs.fleet.current_ship_id).cmp(&(Some(a.id) == gs.fleet.current_ship_id)).then(b.total_value().cmp(&a.total_value())));
@@ -359,7 +373,7 @@ fn ships_tab(ui: &mut Ui, gs: &GameState, st: &mut FleetUi, media: &Catalogue) -
     // needs for long module names and engineering badges; in a narrower window the ships are pills above it.
     if ui.available_width() < 1050.0 {
         // The wrapped roster can itself exceed the viewport. Scroll it with the loadout.
-        egui::ScrollArea::vertical().id_salt("fleet-ships").auto_shrink([false, false]).show(ui, |ui| {
+        scroll(egui::Id::new("fleet-ships")).auto_shrink([false, false]).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
                 for s in &ships {
@@ -383,7 +397,7 @@ fn ships_tab(ui: &mut Ui, gs: &GameState, st: &mut FleetUi, media: &Catalogue) -
         ui.vertical(|ui| {
             ui.set_width(330.0);
             ui.label(RichText::new(format!("{} ships · {}", ships.len(), short_credits(gs.fleet.total_value()))).font(display(16.0)).color(pal::gold()));
-            egui::ScrollArea::vertical().id_salt("shiplist").show(ui, |ui| {
+            scroll(egui::Id::new("shiplist")).show(ui, |ui| {
                 for s in &ships {
                     ship_tile(ui, gs, s, selected == Some(s.id), st);
                     ui.add_space(4.0);
@@ -392,7 +406,7 @@ fn ships_tab(ui: &mut Ui, gs: &GameState, st: &mut FleetUi, media: &Catalogue) -
         });
         ui.add_space(crate::widgets::GAP - ui.spacing().item_spacing.x);
         ui.vertical(|ui| {
-            egui::ScrollArea::vertical().id_salt(("fleet-loadout", selected)).auto_shrink([false, false]).show(ui, |ui| {
+            scroll(egui::Id::new(("fleet-loadout", selected))).auto_shrink([false, false]).show(ui, |ui| {
                 if let Some(s) = selected.and_then(|id| gs.fleet.ships.get(&id))
                     && ship_detail(ui, media, s, gs)
                 {
@@ -1465,6 +1479,14 @@ fn design_02b_03_ship_and_offer() {
     screen.click("Copy build", &mut draw);
     assert_eq!(st.selected, Some(2));
     assert_eq!(screen.copied, ["synthetic build"]);
+    st.tab = Tab::Buy;
+    st.inspect_active();
+    assert!(matches!(st.tab, Tab::Ships) && st.selected.is_none());
+    screen.settle(|ui| { ships_tab(ui, &gs, &mut st, &media); });
+    screen.whole("Active ship · Ship 1");
+    gs.fleet.current_ship_id = Some(2);
+    screen.settle(|ui| { ships_tab(ui, &gs, &mut st, &media); });
+    screen.whole("Active ship · Ship 2");
 
     let mut q = Search::new(&[], None, Reference::System("Sol".into()), false, None);
     q.wanted.push(shopping::Wanted { symbol: "adder".into(), name: "Adder".into(), hull: true, count: 1 });

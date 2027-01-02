@@ -98,6 +98,7 @@ pub struct NexusApp {
     settings_read_only: bool,
     data_dir: PathBuf,
     page: Page,
+    reveal_workspace: Option<Page>,
     toasts: Vec<Toast>,
     /// Every alert of this run, behind the bell in the toolbar.
     alert_scope: Option<(u64, u64)>,
@@ -314,6 +315,7 @@ impl NexusApp {
             settings_read_only,
             data_dir,
             page,
+            reveal_workspace: None,
             // `--demo` screenshots show one banner so its design can be checked.
             toasts: if demo {
                 vec![Toast {
@@ -649,6 +651,27 @@ impl NexusApp {
         self.directory_open = false;
         self.workspace_search.clear();
         self.workspace_match = 0;
+    }
+
+    // The toolbar and Dashboard render the same records. Both must select the
+    // consuming tab, even when a different ship or historical receipt was open.
+    fn inspect_holdings(&mut self, page: Page) {
+        match page {
+            Page::Exploration => self.explo.inspect_sales(None),
+            Page::Exobiology => self.exo.inspect_sales(None),
+            Page::Logbook => self.log.inspect_history(true),
+            Page::Fleet => self.fleet.inspect_active(),
+            _ => {}
+        }
+        self.reveal_workspace = Some(page);
+        self.open_workspace(page);
+    }
+
+    fn inspect_claims(&mut self, bond: Option<bool>) {
+        self.combat.claim_kind = bond;
+        self.combat.tab = pages::combat::Tab::Encounters;
+        self.reveal_workspace = Some(Page::Combat);
+        self.open_workspace(Page::Combat);
     }
 
     fn workspace_heading(&self, ui: &mut Ui, title: &str, subtitle: &str) {
@@ -1109,6 +1132,7 @@ impl NexusApp {
             }
             if close { ui.ctx().data_mut(|d| d.remove::<OutletReview>(outlet_key)); }
         }
+        let reveal = self.reveal_workspace.take() == Some(page);
         let body = |ui: &mut Ui| match page {
             Page::Dashboard => {
                 let memory = self.objectives.memory(&model);
@@ -1197,17 +1221,14 @@ impl NexusApp {
                             self.objective_ui.dashboard_entry(matches!(destination, pages::dashboard::Action::Create) && access == Access::Editable);
                             self.page = Page::Objectives;
                         }
-                        pages::dashboard::Action::CombatClaims(bond) => {
-                            self.combat.claim_kind = bond;
-                            self.combat.tab = pages::combat::Tab::Encounters;
-                            self.page = Page::Combat;
-                        }
+                        pages::dashboard::Action::CombatClaims(bond) => self.inspect_claims(bond),
                         pages::dashboard::Action::Receipt(page, at, amount) => {
                             match page {
                                 Page::Exploration => self.explo.inspect_sales(Some((at, amount))),
                                 Page::Exobiology => self.exo.inspect_sales(Some((at, amount))),
                                 _ => {}
                             }
+                            self.reveal_workspace = Some(page);
                             self.page = page;
                         }
                         pages::dashboard::Action::Outlet(page, market, text, dual) => {
@@ -1215,17 +1236,17 @@ impl NexusApp {
                             match page {
                                 Page::Exploration => self.explo.inspect_sales(None),
                                 Page::Exobiology => self.exo.inspect_sales(None),
+                                Page::Fleet => self.fleet.inspect_active(),
                                 _ => {}
                             }
+                            self.reveal_workspace = Some(page);
                             self.page = page;
                         }
-                        pages::dashboard::Action::Holdings(page) => {
-                            match page {
-                                Page::Exploration => self.explo.inspect_sales(None),
-                                Page::Exobiology => self.exo.inspect_sales(None),
-                                _ => {}
-                            }
-                            self.page = page;
+                        pages::dashboard::Action::Holdings(page) => self.inspect_holdings(page),
+                        pages::dashboard::Action::Open(Page::Fleet) => self.inspect_holdings(Page::Fleet),
+                        pages::dashboard::Action::Open(Page::Logbook) => {
+                            self.log.inspect_history(false);
+                            self.page = Page::Logbook;
                         }
                         pages::dashboard::Action::SurveyBody(address, id) => {
                             self.explo.inspect_body(address, id);
@@ -1700,7 +1721,7 @@ impl NexusApp {
         };
         if scroll {
             let area = egui::ScrollArea::vertical().id_salt(("page", page as u8)).auto_shrink([false, false]);
-            let area=if entered && matches!(page,Page::Hud|Page::Carrier) {area.vertical_scroll_offset(0.)}else{area};
+            let area=if reveal || (entered && matches!(page,Page::Hud|Page::Carrier)) {area.vertical_scroll_offset(0.)}else{area};
             area.show(ui, |ui| body(ui));
         } else {
             body(ui);
@@ -2027,6 +2048,7 @@ impl NexusApp {
     fn retire_navigation_results(&mut self) {
         if let Some(store) = &mut self.itineraries { store.unbind(); }
         self.nav = Default::default();
+        self.reveal_workspace = None;
         self.log.retire_scope();
         self.colo = Default::default();
         self.map = Default::default();

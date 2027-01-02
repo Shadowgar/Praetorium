@@ -455,6 +455,8 @@ impl NexusApp {
             drop(model);
             match target {
                 Some(pages::dashboard::Action::Open(page)) => self.open_workspace(page),
+                Some(pages::dashboard::Action::Holdings(page)) => self.inspect_holdings(page),
+                Some(pages::dashboard::Action::CombatClaims(bond)) => self.inspect_claims(bond),
                 Some(pages::dashboard::Action::Resource(symbol)) => {
                     self.mining_ui.inspect_resource(symbol);
                     self.open_workspace(Page::Mining);

@@ -176,7 +176,7 @@ impl Records<'_> {
                     ("Colonisation", Page::Colonisation),
                 ] {
                     if action(ui, l.0, name) {
-                        *dest = Some(Action::Open(page));
+                        *dest = Some(if page == Page::Fleet { Action::Holdings(page) } else { Action::Open(page) });
                     }
                 }
             });
@@ -243,7 +243,15 @@ impl Records<'_> {
                 ("Missions", Page::Missions),
             ] {
                 if action(ui, l.0, name) {
-                    *dest = Some(Action::Open(page));
+                    *dest = Some(match page {
+                        Page::Exploration | Page::Exobiology | Page::Missions => Action::Holdings(page),
+                        _ => Action::Open(page),
+                    });
+                }
+            }
+            for (label, bond) in [("Bounty claims", false), ("Bond claims", true)] {
+                if action(ui, l.0, label) {
+                    *dest = Some(Action::CombatClaims(Some(bond)));
                 }
             }
         });
