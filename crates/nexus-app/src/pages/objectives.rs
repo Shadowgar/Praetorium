@@ -30,11 +30,13 @@ pub struct ObjectiveUi {
     plan_error: Option<(Id, PlanError)>,
     pub(crate) reset_scroll: bool,
     reveal_preview: bool,
+    reveal_evidence: Option<Id>,
     mission_preview: Option<(Id, crate::objectives::mission::Choice)>,
     editor: Option<Editor>,
     note: Option<Note>,
     report: String,
     confirm: Option<Confirm>,
+    saving_report: bool,
     saving_editor: bool,
     saving_note: bool,
     saving_offer: Option<bool>,
@@ -427,7 +429,8 @@ impl ObjectiveUi {
     // Reuse the same editor and preserve drafts even when opened from the Dashboard.
     pub(crate) fn dashboard_entry(&mut self, create: bool) {
         self.narrow_conversation = false;
-        if self.editor.is_none() && self.note.is_none() && self.confirm.is_none() {
+        if !self.has_draft() {
+            self.reset_scroll = true;
             self.selected = None;
             if create { self.editor = Some(Editor::describe()); }
         }
@@ -459,7 +462,7 @@ impl ObjectiveUi {
     }
 
     pub(crate) fn has_draft(&self) -> bool {
-        self.editor.is_some() || self.note.is_some() || !self.report.trim().is_empty()
+        self.editor.is_some() || self.note.is_some() || self.confirm.is_some() || !self.report.trim().is_empty()
             || self.saving_editor || self.saving_note
     }
 
@@ -469,7 +472,18 @@ impl ObjectiveUi {
         self.mission_preview = Some((id, choice));
     }
 
+    pub(crate) fn review_evidence(&mut self, id: Id) -> bool {
+        self.narrow_conversation = false;
+        if self.has_draft() {
+            return false;
+        }
+        self.select_for_review(id);
+        self.reveal_evidence = Some(id);
+        true
+    }
+
     pub(crate) fn select_for_review(&mut self, id: Id) {
+        self.reveal_evidence = None;
         self.narrow_conversation = false;
         self.reset_scroll = true;
         self.reveal_preview = false;
@@ -495,6 +509,7 @@ impl ObjectiveUi {
     }
 
     pub fn submission_failed(&mut self) {
+        self.saving_report = false;
         self.saving_editor = false;
         self.saving_note = false;
     }
@@ -606,6 +621,9 @@ pub fn show(
                 state.plan_error = None;
                 state.plan_expired = false;
             }
+            if state.saving_report {
+                state.report.clear();
+            }
             if state.saving_editor {
                 state.editor = None;
             }
@@ -616,6 +634,7 @@ pub fn show(
                 state.offer_receipt = saved_offer;
             }
         }
+        state.saving_report = false;
         state.saving_editor = false;
         state.saving_note = false;
     }
@@ -693,43 +712,55 @@ fn show_memory(
     state.selected = initial
         .or(memory.active)
         .or_else(|| memory.objectives.first().map(|objective| objective.id));
-    if let Some(active) = memory.active.and_then(|id| memory.objective(id)) {
-        if ui
-            .link(format!("Active objective — {}", active.draft.title))
-            .clicked()
-        {
-            state.selected = Some(active.id);
-            state.editor = None;
-        }
-    } else {
-        ui.label("No active objective selected.");
+    // Switching the selected objective would discard its pending edit or manual total.
+    let pending_total = !state.report.trim().is_empty();
+    if pending_total {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Record or clear the progress entry before switching objectives.");
+            if ui.small_button("Clear progress entry").clicked() {
+                state.report.clear();
+            }
+        });
     }
-    ui.horizontal_wrapped(|ui| {
-        if editable && ui.button("New objective").clicked() {
-            state.editor = Some(Editor::describe());
+    ui.add_enabled_ui(state.editor.is_none() && state.report.trim().is_empty(), |ui| {
+        if let Some(active) = memory.active.and_then(|id| memory.objective(id)) {
+            if ui
+                .link(format!("Active objective — {}", active.draft.title))
+                .clicked()
+            {
+                state.selected = Some(active.id);
+                state.editor = None;
+            }
+        } else {
+            ui.label("No active objective selected.");
         }
-        if !memory.objectives.is_empty() {
-            ui.label("View objective");
-            let selected = state.selected.and_then(|id| memory.objective(id));
-            egui::ComboBox::from_id_salt("saved_objectives")
-                .selected_text(selected.map_or("Choose an objective", |objective| {
-                    objective.draft.title.as_str()
-                }))
-                .show_ui(ui, |ui| {
-                    for objective in &memory.objectives {
-                        let status = if Some(objective.id) == memory.active {
-                            "Active"
-                        } else {
-                            objective.status.label()
-                        };
-                        ui.selectable_value(
-                            &mut state.selected,
-                            Some(objective.id),
-                            format!("{} · {status}", objective.draft.title),
-                        );
-                    }
-                });
-        }
+        ui.horizontal_wrapped(|ui| {
+            if editable && ui.button("New objective").clicked() {
+                state.editor = Some(Editor::describe());
+            }
+            if !memory.objectives.is_empty() {
+                ui.label("View objective");
+                let selected = state.selected.and_then(|id| memory.objective(id));
+                egui::ComboBox::from_id_salt("saved_objectives")
+                    .selected_text(selected.map_or("Choose an objective", |objective| {
+                        objective.draft.title.as_str()
+                    }))
+                    .show_ui(ui, |ui| {
+                        for objective in &memory.objectives {
+                            let status = if Some(objective.id) == memory.active {
+                                "Active"
+                            } else {
+                                objective.status.label()
+                            };
+                            ui.selectable_value(
+                                &mut state.selected,
+                                Some(objective.id),
+                                format!("{} · {status}", objective.draft.title),
+                            );
+                        }
+                    });
+            }
+        });
     });
     if state.selected != initial {
         state.report.clear();
@@ -813,6 +844,7 @@ fn show_objective(
     let mission_view = memory.current_mission(id);
     let has_current_mission = mission_view.is_some();
     let current_mission = mission_view.as_ref();
+    let reveal = state.reveal_evidence.take() == Some(id);
     let generated = plan_input.filter(|_| active && !has_current_mission)
         .and_then(|input| input.recommendation(id));
     let summary = |ui: &mut Ui| {
@@ -952,7 +984,10 @@ fn show_objective(
                     ui.add(egui::TextEdit::singleline(&mut state.report).char_limit(26).desired_width(110.0));
                     let value = whole_number(&state.report);
                     let click = ui.add_enabled(value.is_some(), egui::Button::new("Record progress")).clicked();
-                    value.filter(|_| click).map(|value| Command::Report(id, value))
+                    value.filter(|_| click).map(|value| {
+                        state.saving_report = true;
+                        Command::Report(id, value)
+                    })
                 }).inner;
             }
     };
@@ -970,10 +1005,10 @@ fn show_objective(
     };
     if ui.available_width() >= 860.0 {
         widgets::card(ui, "", |ui| widgets::split(ui, 0.58, 275.0, summary, recommendation));
-        mission_timeline(ui, objective, mission_view.as_ref(), has_current_mission, editable, &mut checklist_command);
+        mission_timeline(ui, objective, current_mission, reveal, editable, &mut checklist_command);
     } else {
         widgets::card(ui, "", summary);
-        mission_timeline(ui, objective, mission_view.as_ref(), has_current_mission, editable, &mut checklist_command);
+        mission_timeline(ui, objective, current_mission, reveal, editable, &mut checklist_command);
         ui.add_space(12.0);
         recommendation(ui);
     }
@@ -1073,7 +1108,10 @@ fn show_objective(
     }
     let mut history = memory.earlier_missions(id).peekable();
     if history.peek().is_some() {
-        ui.collapsing("Mission history and receipts", |ui| {
+        let show_history = reveal && !has_current_mission;
+        if show_history { ui.scroll_to_cursor(Some(egui::Align::TOP)); }
+        egui::CollapsingHeader::new("Mission history and receipts")
+            .id_salt(("mission-history", id)).open(show_history.then_some(true)).show(ui, |ui| {
             if let Some(view) = memory.mission_view(id).filter(|v| v.historical) {
                 super::response::timeline(ui, &view.timeline);
                 if !view.reward_rows.is_empty() {
@@ -1288,7 +1326,7 @@ fn show_objective(
 
 fn mission_timeline(
     ui: &mut Ui, objective: &Objective, mission: Option<&crate::objectives::mission::MissionView>,
-    current: bool, editable: bool, checklist_command: &mut Option<Command>,
+    reveal: bool, editable: bool, checklist_command: &mut Option<Command>,
 ) {
     if mission.is_none() && objective.draft.steps.is_empty() {
         return;
@@ -1296,18 +1334,21 @@ fn mission_timeline(
     ui.add_space(12.0);
     widgets::card(ui, if mission.is_some() { "Mission progress" } else { "Checklist" }, |ui| {
         if let Some(view) = mission {
-            if !current {
-                widgets::footnote(ui, &view.status);
-            }
             if let Some(summary) = &view.collection {
                 ui.label(summary);
             }
             super::response::timeline(ui, &view.timeline);
             ui.add_space(8.0);
-            widgets::evidence_details(ui, "Activities and evidence", |ui| {
-                for line in &view.progress {
-                    ui.label(line);
-                }
+            if reveal { ui.scroll_to_cursor(Some(egui::Align::TOP)); }
+            ui.push_id(("mission-evidence", objective.id), |ui| {
+                widgets::evidence_details_open(ui, "Activities and evidence", reveal, |ui| {
+                    if view.progress.is_empty() {
+                        ui.label("No journal evidence recorded for this mission yet.");
+                    }
+                    for line in &view.progress {
+                        ui.label(line);
+                    }
+                });
             });
         }
         if !objective.draft.steps.is_empty() {
@@ -1982,6 +2023,28 @@ mod tests {
             screen.click("Cancel", &mut draw);
             assert_eq!(result, Some(false));
         }
+    }
+
+    #[test]
+    fn navigation_evidence_preserves_unsaved_progress_and_reveals_current_records() {
+        let (model, mut memory) = crate::objectives::plan::mapping_fixture();
+        crate::objectives::populate_mission_fixture(&mut memory, false);
+        let id = memory.active.unwrap();
+        let mut state = ObjectiveUi { report: "120".into(), selected: Some(42), ..Default::default() };
+        state.dashboard_entry(false);
+        assert!(!state.review_evidence(id));
+        assert_eq!(state.selected, Some(42));
+        assert_eq!(state.report, "120");
+        state.report.clear();
+        assert!(state.review_evidence(id));
+        let mut screen = crate::interaction::Screen::new(1300., 3600.);
+        let mut draw = |ui: &mut Ui| {
+            show_memory(ui, &mut state, &memory, Some(fixture_input(&memory, 1, &model, true)), true);
+        };
+        for _ in 0..4 { screen.settle(&mut draw); }
+        for line in &memory.current_mission(id).unwrap().progress { screen.rect(line); }
+        assert!(state.reveal_evidence.is_none());
+        assert_eq!(state.selected, Some(id));
     }
 
     #[test]

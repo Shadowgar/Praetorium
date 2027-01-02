@@ -1029,13 +1029,11 @@ impl NexusApp {
                         if let Some(link) = pages::navigation::mission_strip(ui, &view, &self.nav, gs.route_remaining().last().map(|h| h.star_system.as_str())) {
                             match link {
                                 pages::navigation::MissionLink::Prepare(leg) => {
-                                    if let Some(current) = self.objectives.local_memory(&model) {
-                                        self.nav.prepare_mission_leg(current, &leg);
-                                    }
+                                    prepare_leg(&mut self.nav, self.objectives.local_memory(&model), &leg, &mut self.notices);
                                 }
                                 pages::navigation::MissionLink::Evidence => {
-                                    if !self.objective_ui.has_draft() {
-                                        self.objective_ui.select_for_review(id);
+                                    if !self.objective_ui.review_evidence(id) {
+                                        self.notices.push(objective_draft_notice());
                                     }
                                     self.page = Page::Objectives;
                                 }
@@ -1057,8 +1055,8 @@ impl NexusApp {
                             ui.strong(format!("Mission history / {}", view.status));
                             ui.label(view.journal_summary());
                             if ui.button("Review evidence").clicked() {
-                                if !self.objective_ui.has_draft() {
-                                    self.objective_ui.select_for_review(id);
+                                if !self.objective_ui.review_evidence(id) {
+                                    self.notices.push(objective_draft_notice());
                                 }
                                 self.page = Page::Objectives;
                             }
@@ -1276,17 +1274,8 @@ impl NexusApp {
                             }
                         }
                         pages::dashboard::Action::PrepareLeg(leg) => {
-                            if self
-                                .objectives
-                                .local_memory(&model)
-                                .is_some_and(|m| self.nav.prepare_mission_leg(m, &leg))
-                            {
+                            if prepare_leg(&mut self.nav, self.objectives.local_memory(&model), &leg, &mut self.notices) {
                                 self.page = Page::Navigation;
-                            } else {
-                                self.notices.push(crate::notices::Notice {
-                                    title:"Mission target unavailable", text:"Review the current journal step before preparing Navigation.".into(),
-                                    closable:true, action:None,
-                                });
                             }
                         }
                         pages::dashboard::Action::Open(destination) => self.page = destination,
@@ -1328,14 +1317,20 @@ impl NexusApp {
                         }
                         pages::dashboard::Action::Review(id) => {
                             if memory.is_some_and(|m| m.objective(id).is_some()) {
-                                if !self.objective_ui.has_draft() {
+                                if self.objective_ui.has_draft() {
+                                    self.notices.push(objective_draft_notice());
+                                } else {
                                     self.objective_ui.select_for_review(id);
                                 }
                                 self.page = Page::Objectives;
                             }
                         }
                         pages::dashboard::Action::OpenConversation => {
-                            self.objective_ui.show_active_conversation();
+                            if self.objective_ui.has_draft() {
+                                self.notices.push(objective_draft_notice());
+                            } else {
+                                self.objective_ui.show_active_conversation();
+                            }
                             self.page = Page::Objectives;
                         }
                     }
@@ -1361,10 +1356,7 @@ impl NexusApp {
                     && ui
                         .button(format!("Prepare Navigation / {}", leg.system))
                         .clicked()
-                    && self
-                        .objectives
-                        .local_memory(&model)
-                        .is_some_and(|current| self.nav.prepare_mission_leg(current, &leg))
+                    && prepare_leg(&mut self.nav, self.objectives.local_memory(&model), &leg, &mut self.notices)
                 {
                     self.page = Page::Navigation;
                 }
@@ -2329,6 +2321,27 @@ fn workspace_popup(ui: &Ui, trigger: &egui::Response, content: impl FnOnce(&mut 
 fn nav_row(ui: &mut Ui, glyph: &str, label: &str, selected: bool) -> egui::Response {
     ui.add(egui::Button::selectable(selected, format!("{glyph}  {label}"))
         .min_size(Vec2::new(ui.available_width(), 32.0)))
+}
+
+fn prepare_leg(nav: &mut pages::navigation::NavUi, memory: Option<&crate::objectives::Memory>,
+    leg: &crate::objectives::mission::MissionLeg, notices: &mut Vec<crate::notices::Notice>) -> bool {
+    if memory.is_some_and(|current| nav.prepare_mission_leg(current, leg)) {
+        return true;
+    }
+    notices.push(crate::notices::Notice {
+        title: "Mission target unavailable",
+        text: "Wait for objective updates to finish and check the current journal step before preparing Navigation.".into(),
+        closable: true, action: None,
+    });
+    false
+}
+
+fn objective_draft_notice() -> crate::notices::Notice {
+    crate::notices::Notice {
+        title: "Objectives draft preserved",
+        text: "Finish or close the open edit or confirmation in Objectives, then retry the handoff.".into(),
+        closable: true, action: None,
+    }
 }
 
 fn page_heading(page: Page, gs: &nexus_model::GameState) -> (String, String) {

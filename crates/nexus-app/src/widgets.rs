@@ -16,8 +16,12 @@ pub fn recommendation<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> 
 }
 
 pub fn evidence_details<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+    evidence_details_open(ui, title, false, add)
+}
+
+pub(crate) fn evidence_details_open<R>(ui: &mut Ui, title: &str, reveal: bool, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
     let title = RichText::new(title).color(pal::accent());
-    ui.collapsing(title, |ui| {
+    egui::CollapsingHeader::new(title).open(reveal.then_some(true)).show(ui, |ui| {
         Frame::new().fill(pal::field()).stroke(Stroke::new(1.0, pal::separator()))
             .corner_radius(10).inner_margin(12).show(ui, add).inner
     }).body_returned

@@ -421,7 +421,7 @@ impl<'a> View<'a> {
     }
     fn primary(&self) -> (&'static str, Section, usize) {
         if self.mission.is_some_and(|m| m.blocked) {
-            ("Check connections", Section::Connections, 0)
+            ("Review recovery", Section::Objective, 1)
         } else if self.proposal.is_some() {
             ("Compare candidates", Section::Objective, 2)
         } else if self.mission.is_some_and(|m| !m.historical && !m.suspended)
@@ -784,6 +784,8 @@ impl View<'_> {
             if button(ui, area(dx, if stacked { by - 29. } else { by }, width, 25.), c, primary, true) {
                 if let Some(leg) = leg {
                     *dest = Some(Action::PrepareLeg(leg.clone()));
+                } else if self.mission.is_some_and(|m| m.blocked) {
+                    *dest = Some(self.review());
                 } else {
                     open = Some(section);
                     state.tab = tab;
@@ -1044,6 +1046,9 @@ impl View<'_> {
                                 if self.mission.is_some_and(|m| m.trade)
                                     && action(ui, c, "Evidence & results") {
                                     state.tab = 3;
+                                }
+                                if self.mission.is_some_and(|m| m.blocked) && action(ui, c, "Review recovery") {
+                                    *dest = Some(self.review());
                                 }
                                 if action(ui, c, "Inspect supporting context ↗") {
                                     *next = if self.mission.is_some_and(|m| m.blocked) {
@@ -1821,6 +1826,11 @@ mod tests {
                 Access::Editable,
             );
             assert_eq!(view.state(), if blocked { "Blocked" } else { "Accepted" });
+            if blocked {
+                assert_eq!(view.primary().0, "Review recovery");
+                assert!(matches!(view.review(), Action::Review(1)));
+                assert!(view.available_leg().is_none());
+            }
             assert_ne!(gs.location.system, m.destination);
             assert!(view.activity_scope().contains(&m.destination));
             assert_eq!(view.ledger().0, "Unknown");
