@@ -459,6 +459,7 @@ pub enum Action {
     Resource(String),
     InspectStop,
     LegalRecords,
+    MissionEvidence,
     JournalSettings,
     InspectNavigation(super::navigation::Reveal),
     Create,

@@ -668,8 +668,7 @@ impl NexusApp {
     }
 
     fn inspect_claims(&mut self, bond: Option<bool>) {
-        self.combat.claim_kind = bond;
-        self.combat.tab = pages::combat::Tab::Encounters;
+        self.combat.inspect_claims(bond);
         self.reveal_workspace = Some(Page::Combat);
         self.open_workspace(Page::Combat);
     }
@@ -1283,6 +1282,14 @@ impl NexusApp {
                         pages::dashboard::Action::Open(Page::Navigation) => {
                             self.nav.reveal = Some(pages::navigation::Reveal::Itinerary);
                             self.page = Page::Navigation;
+                        }
+                        pages::dashboard::Action::MissionEvidence => {
+                            if let Some(id) = memory.and_then(|m| m.active)
+                                && !self.objective_ui.review_evidence(id)
+                            {
+                                self.notices.push(objective_draft_notice());
+                            }
+                            self.page = Page::Objectives;
                         }
                         pages::dashboard::Action::LegalRecords => {
                             self.log.inspect_legal();

@@ -108,13 +108,21 @@ struct Asked {
 
 pub struct CombatUi {
     pub claim_kind: Option<bool>,
+    reveal_claims: bool,
     pub tab: Tab,
     scan: Slot<Result<ConflictScan, String>>,
     asked: Option<(Asked, Instant)>,
 }
 
 impl CombatUi {
+    pub(crate) fn inspect_claims(&mut self, kind: Option<bool>) {
+        self.tab = Tab::Encounters;
+        self.claim_kind = kind;
+        self.reveal_claims = true;
+    }
+
     pub fn retire_commander_results(&mut self) {
+        self.reveal_claims = false;
         self.claim_kind = None;
         self.scan = Slot::default();
         self.asked = None;
@@ -122,7 +130,7 @@ impl CombatUi {
 
     /// `tab` from the command line (`guide` opens How to fight legally).
     pub fn new(tab: Option<&str>) -> CombatUi {
-        CombatUi { claim_kind: None, tab: if tab == Some("guide") { Tab::Guide } else { Tab::Fights }, scan: Slot::default(), asked: None }
+        CombatUi { claim_kind: None, reveal_claims: false, tab: if tab == Some("guide") { Tab::Guide } else { Tab::Fights }, scan: Slot::default(), asked: None }
     }
 }
 
@@ -137,6 +145,7 @@ pub enum CombatAction {
 const REFRESH: Duration = Duration::from_secs(60);
 
 pub fn show(ui: &mut Ui, gs: &GameState, db: Option<&GalaxyDb>, feed: crate::market::EddnReception, st: &mut CombatUi) -> Option<CombatAction> {
+    let reveal = std::mem::take(&mut st.reveal_claims);
     st.scan.tick_result();
     if let Some(t) = widgets::tabs(ui, st.tab, &[(Tab::Fights, "Fights near you"), (Tab::Encounters, "Session claims"), (Tab::Guide, "How to fight legally")]) {
         st.tab = t;
@@ -148,7 +157,7 @@ pub fn show(ui: &mut Ui, gs: &GameState, db: Option<&GalaxyDb>, feed: crate::mar
     match st.tab {
         Tab::Fights => fights(ui, gs, db, feed, st),
         Tab::Encounters => {
-            encounters(ui, gs, &mut st.claim_kind);
+            encounters(ui, gs, &mut st.claim_kind, reveal);
             None
         }
         Tab::Guide => {
@@ -356,8 +365,10 @@ pub(crate) fn target_scan(gs: &GameState, now: Timestamp) -> Option<TargetScan> 
     })
 }
 
-fn encounters(ui: &mut Ui, gs: &GameState, filter: &mut Option<bool>) {
-    egui::ScrollArea::vertical().id_salt(("combat-claims", gs.session.start, *filter)).show(ui, |ui| {
+fn encounters(ui: &mut Ui, gs: &GameState, filter: &mut Option<bool>, reveal: bool) {
+    let area = egui::ScrollArea::vertical().id_salt(("combat-claims", gs.session.start, *filter));
+    let area = if reveal { area.vertical_scroll_offset(0.) } else { area };
+    area.show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             for (value, label) in [(None, "All claims"), (Some(false), "Bounties"), (Some(true), "Combat bonds")] {
                 ui.selectable_value(filter, value, label);
@@ -1298,7 +1309,9 @@ fn design_02b_04_filters_and_guide() {
 fn session_claims_offers_fleet_without_a_database() {
     let gs = GameState::default();
     let mut st = CombatUi::new(None);
-    st.tab = Tab::Encounters;
+    st.inspect_claims(Some(true));
+    st.inspect_claims(None);
+    assert!(st.claim_kind.is_none() && st.reveal_claims);
     let mut screen = crate::interaction::Screen::new(490., 370.);
     let mut opened = false;
     let mut draw = |ui: &mut Ui| {
@@ -1307,7 +1320,7 @@ fn session_claims_offers_fleet_without_a_database() {
     };
     screen.settle(&mut draw);
     screen.click("Review combat loadout in Fleet", &mut draw);
-    assert!(opened);
+    assert!(opened && !st.reveal_claims);
 }
 
 #[cfg(test)]

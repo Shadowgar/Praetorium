@@ -422,6 +422,8 @@ fn inspection(a: &Notice) -> Action {
         Page::Settings if matches!(a.text, "Journal not live" | "Ship telemetry unverified") => Action::JournalSettings,
         Page::Exploration => Action::Holdings(Page::Exploration),
         Page::Logbook => Action::LegalRecords,
+        Page::Objectives => Action::MissionEvidence,
+        Page::Combat => Action::CombatClaims(None),
         Page::Navigation => {
             use crate::pages::navigation::Reveal;
             Action::InspectNavigation(match a.text {
@@ -885,6 +887,10 @@ mod tests {
         }
         assert!(matches!(inspection(&notice("Settings not saved", Page::Settings)), Action::Open(Page::Settings)));
         assert!(matches!(inspection(&notice("Cartography held", Page::Exploration)), Action::Holdings(Page::Exploration)));
+        assert!(matches!(inspection(&notice("Mission blocked", Page::Objectives)), Action::MissionEvidence));
+        for text in ["Danger", "Interdiction"] {
+            assert!(matches!(inspection(&notice(text, Page::Combat)), Action::CombatClaims(None)));
+        }
     }
 
     #[test]
